@@ -89,8 +89,19 @@ def _prepare_height_field(source: np.ndarray, config: GeometryConfig) -> tuple[n
             key=lambda item: item[0],
         )
         _, rows, cols = best
-        tile = _resize_bilinear(arr, max(2, max_res // rows), max(2, max_res // cols))
-        arr = _resize_bilinear(np.tile(tile, (rows, cols)), out_h, out_w)
+        # Scale one tile to fit the chosen grid without changing its aspect ratio.
+        tile_h = max(2, min(out_h // rows, int((out_w // cols) / source_ratio)))
+        tile_w = max(2, int(round(tile_h * source_ratio)))
+        if tile_w * cols > out_w:
+            tile_w = max(2, out_w // cols)
+            tile_h = max(2, int(round(tile_w / source_ratio)))
+        tile = _resize_bilinear(arr, tile_h, tile_w)
+        repeated = np.tile(tile, (rows, cols))
+        canvas = np.zeros((out_h, out_w), dtype=np.float32)
+        total_h, total_w = repeated.shape
+        y0, x0 = (out_h - total_h) // 2, (out_w - total_w) // 2
+        canvas[y0:y0 + total_h, x0:x0 + total_w] = repeated
+        arr = canvas
         notes.append(f"Pattern repeated as {cols} column(s) x {rows} row(s); each motif keeps its aspect ratio.")
     else:
         canvas = np.zeros((out_h, out_w), dtype=np.float32)

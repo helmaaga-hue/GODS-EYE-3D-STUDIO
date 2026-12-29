@@ -1,4 +1,5 @@
 """GOD'S EYE geometry engine."""
 from .geometry_engine import GeometryConfig, GeometryEngine, GeometryResult, MeshValidationReport, build_relief_mesh, validate_mesh
+from .heightfield import enhance_height_field
 
-__all__ = ["GeometryConfig", "GeometryEngine", "GeometryResult", "MeshValidationReport", "build_relief_mesh", "validate_mesh"]
+__all__ = ["GeometryConfig", "GeometryEngine", "GeometryResult", "MeshValidationReport", "build_relief_mesh", "validate_mesh", "enhance_height_field"]

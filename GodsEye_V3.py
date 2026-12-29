@@ -46,69 +46,126 @@ class ReliefCanvas(QLabel):
             self.owner.paint_at(event.position().x(), event.position().y())
 
 class Relief3DDialog(QDialog):
-    """Interactive 3D view drawn from the height grid, avoiding XY re-triangulation."""
+    """Studio-style interactive relief viewport; physical XY dimensions, readable Z exaggeration."""
     def __init__(self, height_field, config, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("GOD'S EYE | نمای سه‌بعدی تعاملی")
-        self.resize(1050, 760)
-        layout = QVBoxLayout(self)
-        self.figure = Figure(figsize=(10, 7), dpi=90)
+        self.setWindowTitle("GOD'S EYE | کارگاه نمایش سه‌بعدی")
+        self.resize(1180, 820)
+        self.setStyleSheet("""
+            QDialog { background:#151b22; color:#e8edf2; }
+            QLabel { color:#dce5ed; }
+            QComboBox { background:#26323e; color:#f2f5f8; padding:7px; border:1px solid #536575; }
+        """)
+        root = QVBoxLayout(self)
+        header = QHBoxLayout()
+        heading = QLabel("RELIEF STUDIO  |  پیش‌نمایش هندسه")
+        heading.setStyleSheet("font-size:15pt;font-weight:600;color:#f1f5f9;padding:5px;")
+        header.addWidget(heading)
+        header.addStretch(1)
+        header.addWidget(QLabel("جنس نمایش:"))
+        self.material = QComboBox()
+        self.material.addItem("سنگ مرمر", "marble")
+        self.material.addItem("گرانیت", "granite")
+        self.material.addItem("سنگ روشن", "light")
+        self.material.currentIndexChanged.connect(self._redraw)
+        header.addWidget(self.material)
+        header.addWidget(QLabel("اغراق ارتفاع:"))
+        self.exaggeration = QComboBox()
+        self.exaggeration.addItem("واقعی", 1.0)
+        self.exaggeration.addItem("۲ برابر", 2.0)
+        self.exaggeration.addItem("۳ برابر", 3.0)
+        self.exaggeration.setCurrentIndex(1)
+        self.exaggeration.currentIndexChanged.connect(self._redraw)
+        header.addWidget(self.exaggeration)
+        root.addLayout(header)
+
+        self.figure = Figure(figsize=(11, 7), dpi=90, facecolor="#151b22")
         self.canvas3d = FigureCanvasQTAgg(self.figure)
         self.canvas3d.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        layout.addWidget(NavigationToolbar2QT(self.canvas3d, self))
-        layout.addWidget(self.canvas3d)
+        root.addWidget(NavigationToolbar2QT(self.canvas3d, self))
+        root.addWidget(self.canvas3d, 1)
+        footer = QLabel("چرخش: دکمه چپ ماوس  |  جابه‌جایی: دکمه راست  |  بزرگ‌نمایی: چرخ ماوس")
+        footer.setStyleSheet("color:#aab8c5;padding:6px;")
+        root.addWidget(footer)
 
+        self.heights = np.asarray(height_field, dtype=np.float32)
+        self.config = config
+        self._redraw()
+
+    def _redraw(self, *_):
+        self.figure.clear()
         ax = self.figure.add_subplot(111, projection="3d")
-        heights = np.asarray(height_field, dtype=np.float32)
-        rows, cols = heights.shape
-        x = np.linspace(0.0, config.length_mm, cols, dtype=np.float32)
-        y = np.linspace(0.0, config.width_mm, rows, dtype=np.float32)
+        ax.set_facecolor("#151b22")
+        h = self.heights
+        # Bound rendering cost on older CPUs while retaining the source field for STL.
+        max_side = 110
+        step_r = max(1, int(np.ceil(h.shape[0] / max_side)))
+        step_c = max(1, int(np.ceil(h.shape[1] / max_side)))
+        h = h[::step_r, ::step_c]
+        if h[-1, -1] != self.heights[-1, -1]:
+            h = np.vstack([h, self.heights[-1:, ::step_c]])
+            h = np.column_stack([h, self.heights[::step_r, -1:]])
+        rows, cols = h.shape
+        x = np.linspace(0.0, self.config.length_mm, cols, dtype=np.float32)
+        y = np.linspace(0.0, self.config.width_mm, rows, dtype=np.float32)
         xx, yy = np.meshgrid(x, y)
-        zz = config.base_thickness_mm + heights * config.relief_height_mm
+        base = float(self.config.base_thickness_mm)
+        relief = float(self.config.relief_height_mm)
+        zz = base + np.clip(h, 0.0, 1.0) * relief
+        zscale = float(self.exaggeration.currentData())
+        z_display = base + (zz - base) * zscale
 
-        # Plot the top grid directly. Avoid plot_trisurf on the closed mesh:
-        # duplicated top/bottom XY vertices cause invalid projected triangulation.
-        surface = ax.plot_surface(
-            xx, yy, zz, cmap="bone", linewidth=0,
-            antialiased=True, rcount=rows, ccount=cols,
-            vmin=config.base_thickness_mm,
-            vmax=config.base_thickness_mm + config.relief_height_mm
+        palettes = {
+            "marble": ("#d9d5ca", "#8e999f", "#343b43"),
+            "granite": ("#777d82", "#505a63", "#252c33"),
+            "light": ("#e5e9ec", "#a9b5bd", "#424d56"),
+        }
+        top_color, wall_color, floor_color = palettes[self.material.currentData()]
+        # A continuous structured surface; no projected re-triangulation.
+        ax.plot_surface(
+            xx, yy, z_display, color=top_color, rstride=1, cstride=1,
+            linewidth=0, antialiased=True, shade=True, alpha=1.0
         )
-
-        walls = []
-        for c in range(cols - 1):
-            walls.append([(x[c], y[0], zz[0, c]), (x[c+1], y[0], zz[0, c+1]),
-                          (x[c+1], y[0], 0.0), (x[c], y[0], 0.0)])
-            walls.append([(x[c], y[-1], zz[-1, c]), (x[c+1], y[-1], zz[-1, c+1]),
-                          (x[c+1], y[-1], 0.0), (x[c], y[-1], 0.0)])
-        for r in range(rows - 1):
-            walls.append([(x[0], y[r], zz[r, 0]), (x[0], y[r+1], zz[r+1, 0]),
-                          (x[0], y[r+1], 0.0), (x[0], y[r], 0.0)])
-            walls.append([(x[-1], y[r], zz[r, -1]), (x[-1], y[r+1], zz[r+1, -1]),
-                          (x[-1], y[r+1], 0.0), (x[-1], y[r], 0.0)])
+        # Four boundary walls and a flat back plane, all at the configured base.
+        walls = [
+            [(x[0], y[0], z_display[0,0]), (x[-1], y[0], z_display[0,-1]),
+             (x[-1], y[0], 0), (x[0], y[0], 0)],
+            [(x[0], y[-1], z_display[-1,0]), (x[-1], y[-1], z_display[-1,-1]),
+             (x[-1], y[-1], 0), (x[0], y[-1], 0)],
+            [(x[0], y[0], z_display[0,0]), (x[0], y[-1], z_display[-1,0]),
+             (x[0], y[-1], 0), (x[0], y[0], 0)],
+            [(x[-1], y[0], z_display[0,-1]), (x[-1], y[-1], z_display[-1,-1]),
+             (x[-1], y[-1], 0), (x[-1], y[0], 0)],
+        ]
         ax.add_collection3d(Poly3DCollection(
-            walls, facecolors="#65717c", edgecolors="#39434d",
-            linewidths=0.15, alpha=1.0
+            walls, facecolors=wall_color, edgecolors="#202830",
+            linewidths=0.25, alpha=1.0
         ))
-        bottom = [[(0, 0, 0), (config.length_mm, 0, 0),
-                   (config.length_mm, config.width_mm, 0), (0, config.width_mm, 0)]]
+        bottom = [[(0,0,0), (self.config.length_mm,0,0),
+                   (self.config.length_mm,self.config.width_mm,0),
+                   (0,self.config.width_mm,0)]]
         ax.add_collection3d(Poly3DCollection(
-            bottom, facecolors="#303942", edgecolors="#202830", linewidths=0.2
+            bottom, facecolors=floor_color, edgecolors="#202830", linewidths=0.25
         ))
 
-        ax.set_title("مدل برجسته | چرخش با ماوس، بزرگ‌نمایی با اسکرول")
-        ax.set_xlabel("طول (mm)")
-        ax.set_ylabel("عرض (mm)")
-        ax.set_zlabel("ارتفاع (mm)")
-        ax.set_xlim(0, config.length_mm)
-        ax.set_ylim(0, config.width_mm)
-        ax.set_zlim(0, config.base_thickness_mm + config.relief_height_mm)
-        ax.set_box_aspect((config.length_mm, config.width_mm,
-                           config.base_thickness_mm + config.relief_height_mm))
-        ax.view_init(elev=32, azim=-58)
-        self.figure.colorbar(surface, ax=ax, shrink=0.55, pad=0.10, label="ارتفاع (mm)")
-        self.figure.tight_layout()
-        self.canvas3d.draw()
+        ax.set_xlim(0, self.config.length_mm)
+        ax.set_ylim(0, self.config.width_mm)
+        ax.set_zlim(0, base + relief * zscale)
+        ax.set_box_aspect((self.config.length_mm, self.config.width_mm,
+                           max(1.0, (base + relief) * zscale)))
+        ax.view_init(elev=27, azim=-55)
+        ax.set_xlabel("طول (mm)", color="#dce5ed", labelpad=10)
+        ax.set_ylabel("عرض (mm)", color="#dce5ed", labelpad=10)
+        ax.set_zlabel("ارتفاع (mm)", color="#dce5ed", labelpad=8)
+        ax.tick_params(colors="#b9c5cf", labelsize=8)
+        ax.set_title("مدل ارتفاعی 2.5D | نمایش با مقیاس قابل تنظیم",
+                     color="#f1f5f9", pad=18)
+        for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+            axis.pane.set_facecolor((0.12, 0.16, 0.20, 1.0))
+            axis.pane.set_edgecolor("#46525d")
+        ax.grid(True, color="#46525d", alpha=0.25)
+        self.figure.subplots_adjust(left=0.02, right=0.98, bottom=0.04, top=0.92)
+        self.canvas3d.draw_idle()
 
 
 class MainWindow(QMainWindow):

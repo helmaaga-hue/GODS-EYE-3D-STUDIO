@@ -32,7 +32,7 @@ class TripoSRResult:
     warnings: list[str] = field(default_factory=list)
 
 
-class TripoSROnxxEngine:
+class TripoSRONNXEngine:
     """TripoSR encoder + decoder + U2-Net cut-out, all through ONNX Runtime CPU."""
 
     MODEL_DIR = Path("models") / "triposr"

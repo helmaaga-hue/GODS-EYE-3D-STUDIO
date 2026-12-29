@@ -262,6 +262,7 @@ class MainWindow(QMainWindow):
             rgb_image = Image.open(path).convert("RGB")
             rgb_image.thumbnail((900, 900), Image.Resampling.LANCZOS)
             self.source_rgb = np.asarray(rgb_image, dtype=np.uint8).copy()
+            self.engine_coordinator.set_source_image(self.source_rgb)
             arr = np.asarray(rgb_image.convert("L"), dtype=np.float32) / 255.0
             self.source_path = path
             self.depth_source = 'brightness'
@@ -283,16 +284,24 @@ class MainWindow(QMainWindow):
             QApplication.processEvents()
             estimator = MidasSmallOnnxEstimator(model_path)
             depth = estimator.estimate(self.source_rgb)
+            self.engine_coordinator.propose_ai_height(depth)
+            answer = QMessageBox.question(
+                self, "پیشنهاد هوش مصنوعی آماده است",
+                "نقشه عمق نسبی ساخته شد. آیا می‌خواهید این پیشنهاد جایگزین نقشه عمق فعلی شود؟\n\n"
+                "این عمق اندازه‌گیری واقعی نیست. اگر در این فاصله داده پروژه تغییر کرده باشد، "
+                "پیشنهاد قدیمی قابل اعمال نخواهد بود.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            )
+            if answer != QMessageBox.Yes:
+                self.engine_coordinator.discard_ai_proposal()
+                self.statusBar().showMessage("پیشنهاد AI رد شد؛ داده‌های مجسمه‌سازی بدون تغییر ماند.")
+                return
             self._snapshot()
-            self.heightmap = depth
+            self.engine_coordinator.apply_ai_proposal()
+            self.heightmap = depth.copy()
             self.depth_source = 'midas-small-onnx'
             self.render_preview()
-            self.statusBar().showMessage("نقشه عمق نسبی از مدل آفلاین ساخته شد؛ عمق واقعی و اندازه‌گیری‌شده نیست.")
-            QMessageBox.information(
-                self, "تخمین عمق تکمیل شد",
-                "نقشه عمق نسبی از مدل آفلاین ساخته شد. بخش‌های نزدیک‌تر معمولاً برجسته‌تر هستند. "
-                "قبل از خروجی STL، مدل را از چند زاویه بررسی کنید."
-            )
+            self.statusBar().showMessage("پیشنهاد عمق AI با تأیید شما اعمال شد؛ عمق نسبی است، نه اندازه‌گیری واقعی.")
         except DepthModelUnavailable as e:
             self.statusBar().showMessage("مدل عمق آفلاین در دسترس نیست.")
             QMessageBox.warning(self, "مدل هوش مصنوعی نصب نیست", str(e))
@@ -372,6 +381,8 @@ class MainWindow(QMainWindow):
         self.shared_project.relief_height_mm = float(self.relief.value())
         self.shared_project.base_thickness_mm = float(self.base.value())
         self.shared_project.mask = None if self.mask is None else self.mask.copy()
+        if self.source_rgb is not None:
+            self.shared_project.source_rgb = self.source_rgb.copy()
         self.engine_coordinator.update_height_field(self.heightmap, origin=origin)
 
     def engine_health_report(self):
@@ -420,7 +431,9 @@ class MainWindow(QMainWindow):
             self.length.setValue(meta.get("length",1800)); self.width.setValue(meta.get("width",200))
             self.relief.setValue(meta.get("relief",20)); self.base.setValue(meta.get("base",8))
             self.resolution.setValue(meta.get("resolution",240))
-            self.source_path=None; self.source_rgb=None; self.depth_source='project-depth'; self.undo_stack.clear(); self.redo_stack.clear()
+            self.source_path=None; self.source_rgb=None; self.shared_project.source_rgb=None
+            self.engine_coordinator.discard_ai_proposal()
+            self.depth_source='project-depth'; self.undo_stack.clear(); self.redo_stack.clear()
             self.render_preview(); self.statusBar().showMessage("پروژه باز شد")
         except Exception as e: QMessageBox.critical(self,"خطا",str(e))
 
@@ -455,6 +468,7 @@ class MainWindow(QMainWindow):
                     "مدل سه‌بعدی ساخته نشد:\\n" + "\\n".join(result.validation.errors)
                 )
                 return
+            self.engine_coordinator.mark_preview_complete()
             dialog = Relief3DDialog(result.height_field, preview_config, self)
             dialog.exec()
         except Exception as e:

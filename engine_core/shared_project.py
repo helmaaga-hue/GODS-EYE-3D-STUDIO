@@ -13,6 +13,8 @@ class SharedProjectState:
     base_thickness_mm: float
     source_rgb: np.ndarray | None = None
     height_field: np.ndarray | None = None
+    proposed_height_field: np.ndarray | None = None
+    proposal_revision: int = -1
     mask: np.ndarray | None = None
     mesh: Any = None
     validation: Any = None
@@ -29,6 +31,27 @@ class SharedProjectState:
             if not np.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
             setattr(self, name, value)
+
+    def set_source_image(self, image: np.ndarray) -> None:
+        arr = np.asarray(image)
+        if arr.ndim != 3 or arr.shape[2] != 3 or min(arr.shape[:2]) < 2:
+            raise ValueError("source image must be an RGB array at least 2x2")
+        if not np.isfinite(arr).all():
+            raise ValueError("source image contains non-finite values")
+        self.source_rgb = np.asarray(np.clip(arr, 0, 255), dtype=np.uint8).copy()
+        self.proposed_height_field = None
+        self.proposal_revision = -1
+
+    def set_ai_proposal(self, height_field: np.ndarray) -> None:
+        arr = np.asarray(height_field, dtype=np.float32)
+        if arr.ndim != 2 or min(arr.shape) < 2 or not np.isfinite(arr).all():
+            raise ValueError("AI proposal must be a finite 2D array at least 2x2")
+        self.proposed_height_field = arr.copy()
+        self.proposal_revision = self.revision
+
+    def discard_ai_proposal(self) -> None:
+        self.proposed_height_field = None
+        self.proposal_revision = -1
 
     def update_height_field(self, height_field: np.ndarray, *, origin: str = "unknown") -> int:
         arr = np.asarray(height_field, dtype=np.float32)

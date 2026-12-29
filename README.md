@@ -1,1 +1,57 @@
-# GODS-EYE-3D-STUDIO
+# GOD'S EYE — 3D STUDIO
+
+A Windows desktop application project for creating editable 2.5D bas-relief designs from photographs and preparing meshes for 3-axis CNC stone carving.
+
+## Project status
+
+This repository is the project home. The current prototype is an early height-field workflow, not a production-ready AI/CAM system.
+
+### Current prototype capabilities
+- Import JPG, PNG, BMP, and TIFF images.
+- Create a height field from image brightness.
+- Adjust workpiece length, width, relief height, and back thickness.
+- Apply basic smoothing and inversion.
+- Export a closed STL mesh with a flat back and side walls.
+- The V2 prototype additionally has raise/lower/smooth brushes, a protect mask, bounded undo/redo, and editable `.geye` project save/open.
+
+### Known limitations
+- Brightness-to-height conversion is not AI depth estimation.
+- The preview is not yet a full rotatable 3D viewport.
+- A single photo cannot reveal hidden sides or the back of an object.
+- CNC G-code generation and toolpath simulation are not included.
+- Every STL must be checked in CAM and validated against the actual machine and tooling before machining.
+
+## Design goals
+
+- Windows desktop application with Persian and English UI.
+- Professional dark workspace with configurable panels.
+- Hybrid AI-assisted and manual relief editing.
+- Offline AI inference after model weights have been downloaded.
+- Variable workpiece dimensions, separate from machine travel limits.
+- Non-destructive layers, masks, undo/redo, and project autosave.
+- Flat-back relief mesh generation and STL/OBJ/PLY export.
+- CNC-aware validation and simulation in a later phase.
+
+## Planned architecture
+
+- UI: Python + PySide6.
+- Geometry: Python prototype, with performance-critical components eligible for a later C++ engine.
+- Image and mesh utilities: NumPy, Pillow, Trimesh, SciPy.
+- Future AI: local depth-estimation and segmentation models, subject to hardware compatibility and model licenses.
+- Future viewport: VTK/PyVista or an equivalent 3D rendering layer.
+
+## Hardware considerations
+
+The initial target machine has an older Intel i7-Q720 CPU, 8 GB RAM, and AMD Mobility Radeon HD 5800 graphics. Development should prioritize CPU-compatible workflows and modest mesh sizes. Modern AI models may be too slow or incompatible on this hardware.
+
+## Development principles
+
+1. Implement features in small, testable phases.
+2. Do not mark a feature complete until implemented and tested.
+3. Preserve source images and editable project data where possible.
+4. Keep design dimensions separate from physical CNC travel limits.
+5. Never treat an STL as machining-ready without CAM and machine validation.
+
+## License
+
+No license has been selected yet. Review all third-party model and dependency licenses before distribution.

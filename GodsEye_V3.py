@@ -11,6 +11,7 @@ from PIL import Image, ImageOps, ImageFilter
 from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_field, MidasSmallOnnxEstimator, DepthModelUnavailable, analyze_surface)
 from engine_core.integration import EngineCoordinator
 from engine_core.shared_project import SharedProjectState
+from engines.ai.triposr_engine import TripoSROnxxEngine, TripoSRUnavailable
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from matplotlib.figure import Figure
@@ -168,6 +169,84 @@ class Relief3DDialog(QDialog):
         self.canvas3d.draw_idle()
 
 
+class AIObject3DDialog(QDialog):
+    """Interactive preview for a genuine TripoSR triangle mesh."""
+    def __init__(self, result, parent=None):
+        super().__init__(parent)
+        self.result = result
+        self.mesh = result.mesh
+        self.setWindowTitle("GOD'S EYE | مدل سه‌بعدی هوش مصنوعی")
+        self.resize(1100, 780)
+        self.setStyleSheet("QDialog{background:#151b22;color:#e8edf2;} QLabel{color:#dce5ed;}")
+        root = QVBoxLayout(self)
+        heading = QLabel(
+            f"TRIPOSR 3D OBJECT  |  {result.vertex_count:,} رأس  |  "
+            f"{result.face_count:,} وجه  |  بسته: {'بله' if result.watertight else 'خیر'}"
+        )
+        heading.setStyleSheet("font-size:13pt;font-weight:600;padding:8px;color:#f1f5f9;")
+        root.addWidget(heading)
+        self.figure = Figure(figsize=(10, 7), dpi=90, facecolor="#151b22")
+        self.view = FigureCanvasQTAgg(self.figure)
+        self.view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        root.addWidget(NavigationToolbar2QT(self.view, self))
+        root.addWidget(self.view, 1)
+        notes = QLabel("\n".join("• " + item for item in result.warnings))
+        notes.setWordWrap(True)
+        notes.setStyleSheet("color:#e2c58a;padding:8px;")
+        root.addWidget(notes)
+        actions = QHBoxLayout()
+        save = QPushButton("ذخیره مدل سه‌بعدی")
+        save.clicked.connect(self.accept)
+        close = QPushButton("بستن")
+        close.clicked.connect(self.reject)
+        actions.addWidget(save)
+        actions.addWidget(close)
+        root.addLayout(actions)
+        self._draw()
+
+    def _draw(self):
+        self.figure.clear()
+        ax = self.figure.add_subplot(111, projection="3d")
+        ax.set_facecolor("#151b22")
+        vertices = np.asarray(self.mesh.vertices)
+        faces = np.asarray(self.mesh.faces)
+        if len(faces) > 18000:
+            stride = int(np.ceil(len(faces) / 18000))
+            faces = faces[::stride]
+        triangles = vertices[faces]
+        visual = self.mesh.visual
+        if hasattr(visual, "vertex_colors") and len(visual.vertex_colors) == len(vertices):
+            vc = np.asarray(visual.vertex_colors, dtype=np.float32) / 255.0
+            colors = np.mean(vc[faces], axis=1)
+        else:
+            colors = (0.72, 0.75, 0.78, 1.0)
+        collection = Poly3DCollection(
+            triangles, facecolors=colors, edgecolors="none",
+            linewidths=0.0, antialiased=True
+        )
+        ax.add_collection3d(collection)
+        low, high = self.mesh.bounds
+        center = (low + high) / 2
+        extent = np.maximum(high - low, 1e-3)
+        radius = float(np.max(extent)) / 2
+        ax.set_xlim(center[0]-radius, center[0]+radius)
+        ax.set_ylim(center[1]-radius, center[1]+radius)
+        ax.set_zlim(low[2], max(high[2], low[2]+1e-3))
+        ax.set_box_aspect(extent)
+        ax.view_init(elev=25, azim=-55)
+        ax.set_xlabel("X (mm)", color="#dce5ed")
+        ax.set_ylabel("Y (mm)", color="#dce5ed")
+        ax.set_zlabel("Z (mm)", color="#dce5ed")
+        ax.tick_params(colors="#b9c5cf", labelsize=8)
+        ax.set_title("مش سه‌بعدی واقعی | TripoSR", color="#f1f5f9", pad=14)
+        for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+            axis.pane.set_facecolor((0.12, 0.16, 0.20, 1.0))
+            axis.pane.set_edgecolor("#46525d")
+        ax.grid(True, color="#46525d", alpha=0.2)
+        self.figure.subplots_adjust(left=0.02, right=0.98, bottom=0.04, top=0.92)
+        self.view.draw_idle()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -204,6 +283,7 @@ class MainWindow(QMainWindow):
         self._button(fl, "باز کردن پروژه GEYE", self.load_project)
         self._button(fl, "ذخیره پروژه GEYE", self.save_project)
         self._button(fl, "تخمین عمق هوشمند آفلاین از عکس", self.estimate_photo_depth)
+        self._button(fl, "تولید مدل سه‌بعدی کامل با TripoSR", self.generate_ai_3d_object)
         self._button(fl, "نمای سه‌بعدی تعاملی", self.show_3d_preview)
         self._button(fl, "گزارش آماده‌سازی CNC", self.show_cnc_diagnostics)
         self._button(fl, "خروجی STL", self.export_stl)
@@ -273,6 +353,78 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"تصویر رنگی حفظ شد: {Path(path).name} | عمق فعلی از روشنایی است؛ برای تخمین AI دکمه مربوط را بزنید.")
         except Exception as e:
             QMessageBox.critical(self, "خطا", str(e))
+
+
+    def generate_ai_3d_object(self):
+        if not self.source_path and self.source_rgb is None:
+            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
+            return
+        model_dir = Path(__file__).resolve().parent / "models" / "triposr"
+        engine = TripoSROnxxEngine(model_dir, threads=2)
+        missing = engine.missing_models()
+        if missing:
+            QMessageBox.information(
+                self, "موتور سه‌بعدی هنوز دریافت نشده",
+                "برای نصب یک‌بارهٔ مدل‌های آفلاین، PowerShell را در پوشه پروژه باز کنید و این دستورها را جداگانه اجرا کنید:\n\n"
+                "py -3.11 -m pip install -r requirements-ai.txt\n"
+                "py -3.11 scripts\\download_triposr_models.py\n\n"
+                "حجم دانلود حدود 610 مگابایت است. پس از دریافت، تولید مدل بدون اینترنت انجام می‌شود."
+            )
+            return
+        source = self.source_path if self.source_path and Path(self.source_path).is_file() else self.source_rgb
+        progress = QProgressDialog("آماده‌سازی موتور TripoSR...", None, 0, 100, self)
+        progress.setWindowTitle("تولید مدل سه‌بعدی")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.show()
+        QApplication.processEvents()
+        try:
+            def report(stage, fraction):
+                progress.setLabelText(stage)
+                progress.setValue(max(0, min(100, int(fraction * 100))))
+                QApplication.processEvents()
+
+            result = engine.reconstruct(
+                source, resolution=64,
+                target_size_mm=float(self.width.value()),
+                progress=report
+            )
+            progress.close()
+            preview = AIObject3DDialog(result, self)
+            if preview.exec() != QDialog.Accepted:
+                return
+            filters = "GLB Mesh (*.glb);;Wavefront OBJ (*.obj);;STL Mesh (*.stl);;PLY Mesh (*.ply)"
+            path, selected = QFileDialog.getSaveFileName(self, "ذخیره مدل سه‌بعدی", "", filters)
+            if not path:
+                return
+            suffix = Path(path).suffix.lower()
+            if not suffix:
+                suffix = ".glb" if "GLB" in selected else ".obj" if "OBJ" in selected else ".stl" if "STL" in selected else ".ply"
+                path += suffix
+            if suffix == ".stl" and not result.mesh.is_watertight:
+                QMessageBox.warning(
+                    self, "STL غیرقابل تأیید",
+                    "این مش بسته نیست؛ خروجی STL برای ماشین‌کاری مسدود شد. ابتدا مش را تعمیر کنید."
+                )
+                return
+            result.mesh.export(path)
+            QMessageBox.information(
+                self, "مدل ذخیره شد",
+                f"مدل سه‌بعدی ذخیره شد:\n{path}\n\n"
+                f"رأس‌ها: {result.vertex_count:,}\nوجه‌ها: {result.face_count:,}\n"
+                f"بسته: {'بله' if result.watertight else 'خیر'}\n\n"
+                "این مدل از یک عکس بازسازی شده و پشت آن تخمینی است؛ برای CNC باید جداگانه بررسی شود."
+            )
+            self.statusBar().showMessage("مدل سه‌بعدی TripoSR ساخته و ذخیره شد.")
+        except TripoSRUnavailable as exc:
+            progress.close()
+            QMessageBox.warning(self, "موتور AI در دسترس نیست", str(exc))
+        except Exception as exc:
+            progress.close()
+            QMessageBox.critical(self, "خطای بازسازی سه‌بعدی", str(exc))
+        finally:
+            engine.release()
 
     def estimate_photo_depth(self):
         if self.source_rgb is None:

@@ -78,3 +78,12 @@ Limitations:
 - This is a 2.5D height-field editor, not full 3D sculpting.
 - No CNC toolpath simulation or G-code generation.
 - Validate every STL in suitable CAM software and confirm machine travel, tooling, and workholding before machining.
+
+## کنترل‌های جدید تبدیل تصویر به عمق
+
+در نسخه فعلی، پنل «تنظیمات تبدیل تصویر به عمق» شامل گامای عمق، حفظ جزئیات، کاهش نویز و معکوس‌کردن جهت برجستگی است. پیش‌نمایش دوبعدی و خروجی STL از همین تنظیمات استفاده می‌کنند. این پردازش قطعی و مبتنی بر تصویر خاکستری است؛ **هوش مصنوعی تخمین عمق یا تشخیص معنایی گل و برگ نیست** و به‌تنهایی تضمین‌کننده نقش‌برجسته حرفه‌ای از هر عکس نخواهد بود.
+
+برای آزمون:
+```powershell
+py -3.11 -m unittest discover -v
+```

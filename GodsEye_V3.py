@@ -8,7 +8,7 @@ import sys, os, json, zipfile, io
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, ImageFilter
-import trimesh
+from engines.geometry import GeometryConfig, GeometryEngine
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from PySide6.QtWidgets import (
@@ -78,7 +78,7 @@ class MainWindow(QMainWindow):
         self.width = self._double(200, 1, 5000, 1)
         self.relief = self._double(20, 0.1, 500, 0.5)
         self.base = self._double(8, 0.5, 500, 0.5)
-        self.resolution = self._spin(240, 32, 900)
+        self.resolution = self._spin(240, 32, 512)
         form.addRow("طول", self.length); form.addRow("عرض", self.width)
         form.addRow("ارتفاع برجستگی", self.relief); form.addRow("ضخامت پشت", self.base)
         form.addRow("رزولوشن طولی", self.resolution)
@@ -227,41 +227,64 @@ class MainWindow(QMainWindow):
 
     def export_stl(self):
         if self.heightmap is None:
-            QMessageBox.warning(self,"توجه","ابتدا یک تصویر باز کنید."); return
-        path,_=QFileDialog.getSaveFileName(self,"ذخیره STL","","STL Mesh (*.stl)")
-        if not path: return
-        if not path.lower().endswith(".stl"): path += ".stl"
+            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
+            return
+
+        path, _ = QFileDialog.getSaveFileName(
+            self, "ذخیره STL", "", "STL Mesh (*.stl)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".stl"):
+            path += ".stl"
+
         try:
-            rows=min(self.resolution.value(),self.heightmap.shape[0])
-            cols=max(32,min(900,int(rows*self.width.value()/self.length.value())))
-            im=Image.fromarray(np.uint8(np.clip(self.heightmap,0,1)*255)).resize((cols,rows),Image.Resampling.LANCZOS)
-            hm=np.asarray(im,dtype=np.float32)/255.0
-            z=hm*self.relief.value()
-            # Construct a closed height-field solid with flat bottom and perimeter.
-            xs=np.linspace(0,self.length.value(),cols)
-            ys=np.linspace(0,self.width.value(),rows)
-            xx,yy=np.meshgrid(xs,ys)
-            top=np.column_stack([xx.ravel(),yy.ravel(),(z+self.base.value()).ravel()])
-            bottom=np.column_stack([xx.ravel(),yy.ravel(),np.zeros(rows*cols)])
-            verts=np.vstack([top,bottom])
-            faces=[]
-            for r in range(rows-1):
-                for c in range(cols-1):
-                    a=r*cols+c; b=a+1; d=(r+1)*cols+c; e=d+1
-                    faces.extend([[a,b,e],[a,e,d]])
-                    A=rows*cols
-                    faces.extend([[A+a,A+e,A+b],[A+a,A+d,A+e]])
-            # perimeter walls
-            A=rows*cols
-            boundary=list(range(cols))+[r*cols+cols-1 for r in range(1,rows)]+list(range(rows*cols-2,(rows-1)*cols-1,-1))+[r*cols for r in range(rows-2,0,-1)]
-            for i,a in enumerate(boundary):
-                b=boundary[(i+1)%len(boundary)]
-                faces.extend([[a,A+a,b],[b,A+a,A+b]])
-            mesh=trimesh.Trimesh(vertices=verts,faces=np.asarray(faces),process=True)
-            mesh.export(path)
-            QMessageBox.information(self,"خروجی آماده شد",f"STL ذخیره شد:\n{path}\n\nقبل از ماشین‌کاری، مدل را در نرم‌افزار CAM بررسی کنید.")
+            config = GeometryConfig(
+                length_mm=float(self.length.value()),
+                width_mm=float(self.width.value()),
+                relief_height_mm=float(self.relief.value()),
+                base_thickness_mm=float(self.base.value()),
+                max_resolution=int(self.resolution.value()),
+                fit_mode="contain",
+            )
+            result = GeometryEngine().build(self.heightmap, config)
+            report = result.validation
+
+            if not report.passed:
+                details = "\\n".join(report.errors)
+                QMessageBox.critical(
+                    self, "اعتبارسنجی هندسه ناموفق",
+                    "خروجی STL ذخیره نشد.\\n\\n" + details
+                )
+                return
+
+            warning_text = "\\n".join(report.warnings)
+            summary = (
+                f"تعداد رأس‌ها: {report.vertex_count:,}\\n"
+                f"تعداد وجه‌ها: {report.face_count:,}\\n"
+                f"حجم تقریبی: {report.volume_mm3:,.2f} mm³\\n"
+                f"ابعاد قطعه: {config.length_mm:g} × {config.width_mm:g} mm\\n\\n"
+                "اعتبارسنجی ساختاری اولیه موفق بود؛ اما این بررسی، "
+                "جایگزین بررسی CAM و کنترل ابزار و دستگاه نیست.\\n\\n"
+                + warning_text
+                + "\\n\\nآیا می‌خواهید فایل STL را ذخیره کنید؟"
+            )
+            answer = QMessageBox.question(
+                self, "تأیید نهایی خروجی STL", summary,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            )
+            if answer != QMessageBox.Yes:
+                return
+
+            GeometryEngine().export_stl(result, path)
+            QMessageBox.information(
+                self, "خروجی ذخیره شد",
+                f"STL ذخیره شد:\\n{path}\\n\\n"
+                "پیش از ماشین‌کاری، آن را در نرم‌افزار CAM بررسی کنید."
+            )
+            self.statusBar().showMessage("STL با اعتبارسنجی ساختاری ذخیره شد.")
         except Exception as e:
-            QMessageBox.critical(self,"خطای خروجی STL",str(e))
+            QMessageBox.critical(self, "خطای خروجی STL", str(e))
 
 def main():
     app=QApplication(sys.argv)

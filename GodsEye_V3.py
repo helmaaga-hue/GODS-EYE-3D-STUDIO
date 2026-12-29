@@ -8,7 +8,7 @@ import sys, os, json, zipfile, io
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, ImageFilter
-from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_field, MidasSmallOnnxEstimator, DepthModelUnavailable)
+from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_field, MidasSmallOnnxEstimator, DepthModelUnavailable, analyze_surface)
 from engine_core.integration import EngineCoordinator
 from engine_core.shared_project import SharedProjectState
 from PySide6.QtCore import Qt, QPoint
@@ -205,6 +205,7 @@ class MainWindow(QMainWindow):
         self._button(fl, "ذخیره پروژه GEYE", self.save_project)
         self._button(fl, "تخمین عمق هوشمند آفلاین از عکس", self.estimate_photo_depth)
         self._button(fl, "نمای سه‌بعدی تعاملی", self.show_3d_preview)
+        self._button(fl, "گزارش آماده‌سازی CNC", self.show_cnc_diagnostics)
         self._button(fl, "خروجی STL", self.export_stl)
         left.addWidget(files)
 
@@ -458,6 +459,33 @@ class MainWindow(QMainWindow):
             dialog.exec()
         except Exception as e:
             QMessageBox.critical(self, "خطای نمای سه‌بعدی", str(e))
+
+    def show_cnc_diagnostics(self):
+        if self.heightmap is None:
+            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
+            return
+        try:
+            shaped = enhance_height_field(
+                self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
+                self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
+            )
+            report = analyze_surface(
+                shaped, float(self.length.value()), float(self.width.value()),
+                float(self.relief.value())
+            )
+            summary = (
+                "گزارش سطح برای بررسی اولیه CNC\\n\\n"
+                f"گام نمونه‌برداری X: {report.sample_pitch_x_mm:.3f} mm\\n"
+                f"گام نمونه‌برداری Y: {report.sample_pitch_y_mm:.3f} mm\\n"
+                f"بیشترین شیب سطح: {report.max_slope_deg:.1f} درجه\\n"
+                f"صدک ۹۵ شیب: {report.percentile95_slope_deg:.1f} درجه\\n"
+                f"بیشترین اختلاف ارتفاع بین نمونه‌های مجاور: {report.max_neighbor_step_mm:.3f} mm\\n"
+                f"تعداد نمونه‌ها: {report.sample_count:,}\\n\\n"
+                + "\\n".join("• " + note for note in report.notes)
+            )
+            QMessageBox.information(self, "گزارش آماده‌سازی CNC", summary)
+        except Exception as e:
+            QMessageBox.critical(self, "خطای تحلیل سطح", str(e))
 
     def export_stl(self):
         if self.heightmap is None:

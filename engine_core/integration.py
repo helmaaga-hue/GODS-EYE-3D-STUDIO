@@ -1,8 +1,4 @@
-"""Coordinator wiring the eight product engines through one project state and event bus.
-
-This is the first executable integration layer. Optional engines can subscribe
-without making optional dependencies mandatory for the base Windows app.
-"""
+"""Coordinator connecting the eight GOD'S EYE engine workflows."""
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -31,7 +27,7 @@ DEPENDENCY_GRAPH = (
 )
 
 class EngineCoordinator:
-    """Coordinates invalidation and safe data flow; it does not fake missing engines."""
+    """Coordinates real shared state, event flow, and stale-product invalidation."""
     def __init__(self, project: SharedProjectState, event_bus: EventBus | None = None) -> None:
         self.project = project
         self.events = event_bus or EventBus()
@@ -40,7 +36,6 @@ class EngineCoordinator:
         self._connect_default_dependencies()
 
     def _connect_default_dependencies(self) -> None:
-        # A geometry change invalidates every downstream consumer.
         self.events.subscribe("height_field.changed", self._invalidate_geometry)
         self.events.subscribe("geometry.built", self._invalidate_downstream)
         self.events.subscribe("project.changed", self._notify_all)
@@ -64,16 +59,21 @@ class EngineCoordinator:
         self.project.geometry_revision = -1
         self.project.preview_revision = -1
         self.project.export_revision = -1
-        self._dispatch("geometry", event)
-        self._dispatch("preview", event)
-        self._dispatch("cnc", event)
-        self._dispatch("export", event)
+        for engine_id in ("geometry", "preview", "cnc", "export"):
+            self._dispatch(engine_id, event)
 
     def _invalidate_downstream(self, event: EngineEvent) -> None:
         self.project.preview_revision = -1
         self.project.export_revision = -1
         for engine_id in ("material_render", "preview", "cnc", "export"):
             self._dispatch(engine_id, event)
+
+    def set_source_image(self, image: np.ndarray) -> None:
+        self.project.set_source_image(image)
+        self.events.publish(EngineEvent("source_image.updated", self.project.project_id,
+                                         self.project.revision, {"shape": self.project.source_rgb.shape}))
+        self.events.publish(EngineEvent("project.changed", self.project.project_id,
+                                         self.project.revision, {"field": "source_rgb"}))
 
     def update_height_field(self, height_field: np.ndarray, *, origin: str = "unknown") -> int:
         revision = self.project.update_height_field(height_field, origin=origin)
@@ -84,13 +84,30 @@ class EngineCoordinator:
         return revision
 
     def propose_ai_height(self, height_field: np.ndarray) -> int:
-        # AI output is a proposal, never silently applied to hand-edited data.
-        arr = np.asarray(height_field, dtype=np.float32)
-        if arr.ndim != 2 or min(arr.shape) < 2 or not np.isfinite(arr).all():
-            raise ValueError("AI proposal must be a finite 2D height field")
+        self.project.set_ai_proposal(height_field)
         self.events.publish(EngineEvent("ai.height_proposed", self.project.project_id,
-                                         self.project.revision, {"height_field": arr.copy()}))
+                                         self.project.revision,
+                                         {"shape": self.project.proposed_height_field.shape}))
         return self.project.revision
+
+    def discard_ai_proposal(self) -> None:
+        self.project.discard_ai_proposal()
+        self.events.publish(EngineEvent("ai.proposal_discarded", self.project.project_id,
+                                         self.project.revision, {}))
+
+    def apply_ai_proposal(self) -> int:
+        proposal = self.project.proposed_height_field
+        if proposal is None:
+            raise RuntimeError("There is no AI proposal to apply")
+        if self.project.proposal_revision != self.project.revision:
+            self.project.discard_ai_proposal()
+            raise RuntimeError("AI proposal is stale; generate it again before applying")
+        accepted = proposal.copy()
+        revision = self.update_height_field(accepted, origin="ai_approved")
+        self.project.discard_ai_proposal()
+        self.events.publish(EngineEvent("ai.proposal_applied", self.project.project_id,
+                                         revision, {}))
+        return revision
 
     def build_geometry(self, *, max_resolution: int = 256, fit_mode: str = "contain") -> Any:
         if self.project.height_field is None:
@@ -106,9 +123,8 @@ class EngineCoordinator:
         )
         result = GeometryEngine().build(self.project.height_field, config)
         self.project.mark_geometry_built(result.mesh, result.validation)
-        event = EngineEvent("geometry.built", self.project.project_id,
-                            self.project.revision, {"validation": result.validation})
-        self.events.publish(event)
+        self.events.publish(EngineEvent("geometry.built", self.project.project_id,
+                                         self.project.revision, {"validation": result.validation}))
         return result
 
     def mark_preview_complete(self) -> None:

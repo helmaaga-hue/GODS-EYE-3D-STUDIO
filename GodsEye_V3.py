@@ -1,0 +1,265 @@
+# -*- coding: utf-8 -*-
+"""
+GOD'S EYE 3D STUDIO - V3 foundation
+Editable 2.5D height-field relief editor for Windows.
+This is not a full 3D sculpting/CAM system and does not generate G-code.
+"""
+import sys, os, json, zipfile, io
+from pathlib import Path
+import numpy as np
+from PIL import Image, ImageOps, ImageFilter
+import trimesh
+from PySide6.QtCore import Qt, QPoint
+from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
+    QVBoxLayout, QHBoxLayout, QFormLayout, QDoubleSpinBox, QSpinBox,
+    QComboBox, QMessageBox, QSlider, QGroupBox, QScrollArea
+)
+
+APP_NAME = "GOD'S EYE 3D STUDIO"
+VERSION = "3.0.0"
+
+class ReliefCanvas(QLabel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.owner = parent
+        self.setMinimumSize(500, 360)
+        self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet("background:#101820;border:1px solid #31516b;color:#9bb2c8;")
+        self.setText("تصویر را باز کنید")
+        self.setMouseTracking(True)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.owner:
+            self.owner.paint_at(event.position().x(), event.position().y())
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton and self.owner:
+            self.owner.paint_at(event.position().x(), event.position().y())
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} | V{VERSION}")
+        self.resize(1250, 820)
+        self.heightmap = None
+        self.mask = None
+        self.source_path = None
+        self.undo_stack = []
+        self.redo_stack = []
+        self.preview_rect = None
+        self._build_ui()
+
+    def _build_ui(self):
+        self.setStyleSheet("""
+            QMainWindow,QWidget { background:#17232e; color:#e7edf3; font-size:10pt; }
+            QGroupBox { border:1px solid #31516b; margin-top:10px; padding:8px; font-weight:bold; }
+            QGroupBox::title { color:#65b9f5; subcontrol-origin:margin; left:10px; }
+            QPushButton { background:#24435b; border:1px solid #4d86ad; padding:8px; border-radius:5px; }
+            QPushButton:hover { background:#315f80; }
+            QDoubleSpinBox,QSpinBox,QComboBox { background:#0f1922; padding:5px; border:1px solid #42627a; }
+        """)
+        root = QWidget(); self.setCentralWidget(root)
+        layout = QHBoxLayout(root)
+        left = QVBoxLayout(); layout.addLayout(left, 1)
+        self.canvas = ReliefCanvas(self); layout.addWidget(self.canvas, 4)
+
+        files = QGroupBox("پروژه و فایل"); fl = QVBoxLayout(files)
+        self._button(fl, "باز کردن تصویر", self.open_image)
+        self._button(fl, "باز کردن پروژه GEYE", self.load_project)
+        self._button(fl, "ذخیره پروژه GEYE", self.save_project)
+        self._button(fl, "خروجی STL", self.export_stl)
+        left.addWidget(files)
+
+        dims = QGroupBox("ابعاد قطعه کار (میلی‌متر)"); form = QFormLayout(dims)
+        self.length = self._double(1800, 1, 10000, 1)
+        self.width = self._double(200, 1, 5000, 1)
+        self.relief = self._double(20, 0.1, 500, 0.5)
+        self.base = self._double(8, 0.5, 500, 0.5)
+        self.resolution = self._spin(240, 32, 900)
+        form.addRow("طول", self.length); form.addRow("عرض", self.width)
+        form.addRow("ارتفاع برجستگی", self.relief); form.addRow("ضخامت پشت", self.base)
+        form.addRow("رزولوشن طولی", self.resolution)
+        left.addWidget(dims)
+
+        sculpt = QGroupBox("ویرایش موضعی"); sf = QFormLayout(sculpt)
+        self.tool = QComboBox(); self.tool.addItems(["افزایش ارتفاع", "کاهش ارتفاع", "نرم‌سازی", "ماسک محافظ"])
+        self.brush = self._spin(30, 2, 300)
+        self.strength = self._spin(25, 1, 100)
+        sf.addRow("ابزار", self.tool); sf.addRow("اندازه قلم", self.brush); sf.addRow("قدرت", self.strength)
+        left.addWidget(sculpt)
+        self._button(left, "Undo", self.undo)
+        self._button(left, "Redo", self.redo)
+        self._button(left, "تبدیل مجدد از روشنایی تصویر", self.rebuild_height)
+        left.addStretch(1)
+        self.statusBar().showMessage("آماده | مدل ارتفاعی 2.5D")
+
+    def _button(self, parent, text, callback):
+        b = QPushButton(text); b.clicked.connect(callback); parent.addWidget(b); return b
+
+    def _double(self, value, low, high, step):
+        w = QDoubleSpinBox(); w.setRange(low, high); w.setValue(value); w.setSingleStep(step); w.setDecimals(2); return w
+
+    def _spin(self, value, low, high):
+        w = QSpinBox(); w.setRange(low, high); w.setValue(value); return w
+
+    def open_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "انتخاب تصویر", "", "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)")
+        if not path: return
+        try:
+            image = Image.open(path).convert("L")
+            image.thumbnail((900, 900), Image.Resampling.LANCZOS)
+            arr = np.asarray(image, dtype=np.float32) / 255.0
+            self.source_path = path
+            self.heightmap = arr
+            self.mask = np.zeros(arr.shape, dtype=np.float32)
+            self.undo_stack.clear(); self.redo_stack.clear()
+            self.render_preview()
+            self.statusBar().showMessage(f"تصویر بارگذاری شد: {Path(path).name} | ارتفاع از روشنایی تصویر")
+        except Exception as e:
+            QMessageBox.critical(self, "خطا", str(e))
+
+    def rebuild_height(self):
+        if self.heightmap is None: return
+        self._snapshot()
+        if self.source_path and os.path.exists(self.source_path):
+            im = Image.open(self.source_path).convert("L")
+            im.thumbnail((900,900), Image.Resampling.LANCZOS)
+            self.heightmap = np.asarray(im, dtype=np.float32)/255.0
+            self.mask = np.zeros(self.heightmap.shape, dtype=np.float32)
+        self.render_preview()
+
+    def _snapshot(self):
+        if self.heightmap is not None:
+            self.undo_stack.append((self.heightmap.copy(), self.mask.copy()))
+            if len(self.undo_stack) > 15: self.undo_stack.pop(0)
+            self.redo_stack.clear()
+
+    def undo(self):
+        if not self.undo_stack: return
+        self.redo_stack.append((self.heightmap.copy(), self.mask.copy()))
+        self.heightmap, self.mask = self.undo_stack.pop()
+        self.render_preview()
+
+    def redo(self):
+        if not self.redo_stack: return
+        self.undo_stack.append((self.heightmap.copy(), self.mask.copy()))
+        self.heightmap, self.mask = self.redo_stack.pop()
+        self.render_preview()
+
+    def paint_at(self, x, y):
+        if self.heightmap is None: return
+        pix = self.canvas.pixmap()
+        if pix is None or pix.isNull(): return
+        label_w, label_h = self.canvas.width(), self.canvas.height()
+        pm_w, pm_h = pix.width(), pix.height()
+        ox, oy = (label_w-pm_w)/2, (label_h-pm_h)/2
+        if x < ox or y < oy or x >= ox+pm_w or y >= oy+pm_h: return
+        h, w = self.heightmap.shape
+        cx = int((x-ox)/pm_w*w); cy = int((y-oy)/pm_h*h)
+        radius = max(1, int(self.brush.value() * min(h,w) / 500))
+        y0,y1=max(0,cy-radius),min(h,cy+radius+1)
+        x0,x1=max(0,cx-radius),min(w,cx+radius+1)
+        yy,xx=np.ogrid[y0:y1,x0:x1]
+        dist=np.sqrt((xx-cx)**2+(yy-cy)**2)
+        fall=np.clip(1-dist/radius,0,1)
+        amount=(self.strength.value()/100.0)*0.08*fall
+        mode=self.tool.currentIndex()
+        if mode == 0: self.heightmap[y0:y1,x0:x1] += amount
+        elif mode == 1: self.heightmap[y0:y1,x0:x1] -= amount
+        elif mode == 2:
+            region=self.heightmap[y0:y1,x0:x1]
+            blur=np.asarray(Image.fromarray(np.uint8(np.clip(self.heightmap,0,1)*255)).filter(ImageFilter.GaussianBlur(2)),dtype=np.float32)/255
+            self.heightmap[y0:y1,x0:x1] = region*(1-0.35*fall)+blur[y0:y1,x0:x1]*(0.35*fall)
+        else: self.mask[y0:y1,x0:x1]=np.maximum(self.mask[y0:y1,x0:x1],fall)
+        self.heightmap=np.clip(self.heightmap,0,1)
+        self.render_preview()
+
+    def render_preview(self):
+        if self.heightmap is None: return
+        a=np.clip(self.heightmap*255,0,255).astype(np.uint8)
+        # Simple shaded height-map preview; not a rotatable 3D viewport.
+        gy,gx=np.gradient(a.astype(np.float32))
+        shade=np.clip(150 - gx*0.7 - gy*0.7, 45, 230)
+        rgb=np.stack([np.clip(a*0.72+shade*0.28,0,255), np.clip(a*0.72+shade*0.28,0,255), np.clip(a*0.72+shade*0.28+12,0,255)],axis=2).astype(np.uint8)
+        rgb[self.mask>0.1]=[70,150,210]
+        h,w=rgb.shape[:2]
+        q=QImage(rgb.data,w,h,3*w,QImage.Format_RGB888).copy()
+        pm=QPixmap.fromImage(q).scaled(self.canvas.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation)
+        self.canvas.setPixmap(pm)
+
+    def save_project(self):
+        if self.heightmap is None: return
+        path,_=QFileDialog.getSaveFileName(self,"ذخیره پروژه","","GOD'S EYE Project (*.geye)")
+        if not path: return
+        if not path.lower().endswith(".geye"): path += ".geye"
+        meta={"version":VERSION,"length":self.length.value(),"width":self.width.value(),"relief":self.relief.value(),"base":self.base.value(),"resolution":self.resolution.value()}
+        try:
+            with zipfile.ZipFile(path,"w",zipfile.ZIP_DEFLATED) as z:
+                z.writestr("settings.json",json.dumps(meta,ensure_ascii=False))
+                b=io.BytesIO(); np.save(b,self.heightmap); z.writestr("heightmap.npy",b.getvalue())
+                b=io.BytesIO(); np.save(b,self.mask); z.writestr("mask.npy",b.getvalue())
+            self.statusBar().showMessage("پروژه ذخیره شد")
+        except Exception as e: QMessageBox.critical(self,"خطا",str(e))
+
+    def load_project(self):
+        path,_=QFileDialog.getOpenFileName(self,"باز کردن پروژه","","GOD'S EYE Project (*.geye)")
+        if not path: return
+        try:
+            with zipfile.ZipFile(path,"r") as z:
+                meta=json.loads(z.read("settings.json"))
+                self.heightmap=np.load(io.BytesIO(z.read("heightmap.npy")))
+                self.mask=np.load(io.BytesIO(z.read("mask.npy")))
+            self.length.setValue(meta.get("length",1800)); self.width.setValue(meta.get("width",200))
+            self.relief.setValue(meta.get("relief",20)); self.base.setValue(meta.get("base",8))
+            self.resolution.setValue(meta.get("resolution",240))
+            self.source_path=None; self.undo_stack.clear(); self.redo_stack.clear()
+            self.render_preview(); self.statusBar().showMessage("پروژه باز شد")
+        except Exception as e: QMessageBox.critical(self,"خطا",str(e))
+
+    def export_stl(self):
+        if self.heightmap is None:
+            QMessageBox.warning(self,"توجه","ابتدا یک تصویر باز کنید."); return
+        path,_=QFileDialog.getSaveFileName(self,"ذخیره STL","","STL Mesh (*.stl)")
+        if not path: return
+        if not path.lower().endswith(".stl"): path += ".stl"
+        try:
+            rows=min(self.resolution.value(),self.heightmap.shape[0])
+            cols=max(32,min(900,int(rows*self.width.value()/self.length.value())))
+            im=Image.fromarray(np.uint8(np.clip(self.heightmap,0,1)*255)).resize((cols,rows),Image.Resampling.LANCZOS)
+            hm=np.asarray(im,dtype=np.float32)/255.0
+            z=hm*self.relief.value()
+            # Construct a closed height-field solid with flat bottom and perimeter.
+            xs=np.linspace(0,self.length.value(),cols)
+            ys=np.linspace(0,self.width.value(),rows)
+            xx,yy=np.meshgrid(xs,ys)
+            top=np.column_stack([xx.ravel(),yy.ravel(),(z+self.base.value()).ravel()])
+            bottom=np.column_stack([xx.ravel(),yy.ravel(),np.zeros(rows*cols)])
+            verts=np.vstack([top,bottom])
+            faces=[]
+            for r in range(rows-1):
+                for c in range(cols-1):
+                    a=r*cols+c; b=a+1; d=(r+1)*cols+c; e=d+1
+                    faces.extend([[a,b,e],[a,e,d]])
+                    A=rows*cols
+                    faces.extend([[A+a,A+e,A+b],[A+a,A+d,A+e]])
+            # perimeter walls
+            A=rows*cols
+            boundary=list(range(cols))+[r*cols+cols-1 for r in range(1,rows)]+list(range(rows*cols-2,(rows-1)*cols-1,-1))+[r*cols for r in range(rows-2,0,-1)]
+            for i,a in enumerate(boundary):
+                b=boundary[(i+1)%len(boundary)]
+                faces.extend([[a,A+a,b],[b,A+a,A+b]])
+            mesh=trimesh.Trimesh(vertices=verts,faces=np.asarray(faces),process=True)
+            mesh.export(path)
+            QMessageBox.information(self,"خروجی آماده شد",f"STL ذخیره شد:\n{path}\n\nقبل از ماشین‌کاری، مدل را در نرم‌افزار CAM بررسی کنید.")
+        except Exception as e:
+            QMessageBox.critical(self,"خطای خروجی STL",str(e))
+
+def main():
+    app=QApplication(sys.argv)
+    win=MainWindow(); win.show()
+    sys.exit(app.exec())
+
+if __name__=="__main__":
+    main()

@@ -280,7 +280,7 @@ class MainWindow(QMainWindow):
             return
         model_path = Path(__file__).resolve().parent / "models" / "midas_small.onnx"
         try:
-            self.statusBar().showMessage("در حال تخمین عمق آفلاین با CPU...")
+            self.statusBar().showMessage("تخمین عمق آفلاین با حفظ تناسب تصویر و اصلاح لبه‌ها روی CPU...")
             QApplication.processEvents()
             estimator = MidasSmallOnnxEstimator(model_path)
             depth = estimator.estimate(self.source_rgb)
@@ -301,7 +301,7 @@ class MainWindow(QMainWindow):
             self.heightmap = depth.copy()
             self.depth_source = 'midas-small-onnx'
             self.render_preview()
-            self.statusBar().showMessage("پیشنهاد عمق AI با تأیید شما اعمال شد؛ عمق نسبی است، نه اندازه‌گیری واقعی.")
+            self.statusBar().showMessage("پیشنهاد عمق AI با اصلاح لبه‌ها اعمال شد؛ عمق نسبی است و جداسازی معنایی/بازسازی حجم واقعی نیست.")
         except DepthModelUnavailable as e:
             self.statusBar().showMessage("مدل عمق آفلاین در دسترس نیست.")
             QMessageBox.warning(self, "مدل هوش مصنوعی نصب نیست", str(e))

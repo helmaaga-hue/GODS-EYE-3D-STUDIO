@@ -8,9 +8,11 @@ from .contracts import ReconstructionRequest, ReconstructionArtifact, SubjectKin
 from .model_registry import ModelRegistry, ModelSpec, ModelStatus, ModelUnavailableError
 from .runtime_policy import OfflineRuntimeProfile
 from .reconstruction_engine import OfflineAIEngine, ReconstructionBackend
+from .triposr_engine import TripoSROnxxEngine, TripoSRResult, TripoSRUnavailable
 
 __all__ = [
     "ReconstructionRequest", "ReconstructionArtifact", "SubjectKind",
     "ModelRegistry", "ModelSpec", "ModelStatus", "ModelUnavailableError",
     "OfflineRuntimeProfile", "OfflineAIEngine", "ReconstructionBackend",
+    "TripoSROnxxEngine", "TripoSRResult", "TripoSRUnavailable",
 ]

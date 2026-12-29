@@ -1,0 +1,63 @@
+"""Versioned shared project state passed between GOD'S EYE engines."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import Any
+import numpy as np
+
+@dataclass
+class SharedProjectState:
+    project_id: str
+    length_mm: float
+    width_mm: float
+    relief_height_mm: float
+    base_thickness_mm: float
+    source_rgb: np.ndarray | None = None
+    height_field: np.ndarray | None = None
+    mask: np.ndarray | None = None
+    mesh: Any = None
+    validation: Any = None
+    material: str = "marble"
+    metadata: dict[str, Any] = field(default_factory=dict)
+    revision: int = 0
+    geometry_revision: int = -1
+    preview_revision: int = -1
+    export_revision: int = -1
+
+    def __post_init__(self) -> None:
+        for name in ("length_mm", "width_mm", "relief_height_mm", "base_thickness_mm"):
+            value = float(getattr(self, name))
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+            setattr(self, name, value)
+
+    def update_height_field(self, height_field: np.ndarray, *, origin: str = "unknown") -> int:
+        arr = np.asarray(height_field, dtype=np.float32)
+        if arr.ndim != 2 or min(arr.shape) < 2 or not np.isfinite(arr).all():
+            raise ValueError("height_field must be a finite 2D array at least 2x2")
+        self.height_field = arr.copy()
+        self.revision += 1
+        self.mesh = None
+        self.validation = None
+        self.geometry_revision = -1
+        self.preview_revision = -1
+        self.export_revision = -1
+        self.metadata["last_height_change_origin"] = origin
+        return self.revision
+
+    def mark_geometry_built(self, mesh: Any, validation: Any) -> None:
+        self.mesh, self.validation = mesh, validation
+        self.geometry_revision = self.revision
+        self.preview_revision = -1
+        self.export_revision = -1
+
+    def mark_previewed(self) -> None:
+        if self.geometry_revision != self.revision:
+            raise RuntimeError("Cannot preview stale geometry")
+        self.preview_revision = self.revision
+
+    def authorize_export(self) -> None:
+        if self.geometry_revision != self.revision:
+            raise RuntimeError("Cannot export: geometry is missing or stale")
+        if self.validation is None or not bool(getattr(self.validation, "passed", False)):
+            raise RuntimeError("Cannot export: geometry validation has not passed")
+        self.export_revision = self.revision

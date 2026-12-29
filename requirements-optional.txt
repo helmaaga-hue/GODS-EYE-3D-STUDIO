@@ -1,0 +1,16 @@
+# Optional heavyweight backends. Install only when the machine supports them.
+# VTK viewport backend (preferred for the future professional 3D viewport)
+vtk
+
+# Advanced point-cloud/mesh processing; check wheel compatibility on Windows/Python.
+open3d
+
+# Offline AI model development/inference. CPU build is the default.
+torch
+torchvision
+
+# Optional ONNX Runtime CPU inference for the current MiDaS adapter.
+onnxruntime
+
+# Optional Python bindings for the future C++ geometry core.
+pybind11

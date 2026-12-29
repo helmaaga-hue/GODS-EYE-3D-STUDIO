@@ -55,3 +55,26 @@ The initial target machine has an older Intel i7-Q720 CPU, 8 GB RAM, and AMD Mob
 ## License
 
 No license has been selected yet. Review all third-party model and dependency licenses before distribution.
+
+
+## V3 Windows application
+
+The repository now includes:
+- `GodsEye_V3.py`: PySide6 desktop relief editor.
+- `Run_GodsEye_V3.bat`: Windows launcher using Python 3.11.
+
+Implemented in this V3 foundation:
+- Load common raster images and create a grayscale-derived height field.
+- Edit height locally with raise, lower, and smooth brushes.
+- Protect and erase mask regions.
+- Undo/redo for brush strokes.
+- Save and reopen editable `.geye` projects.
+- Export a closed height-field STL with flat back and side walls.
+- Variable workpiece length, width, relief height, base thickness, and resolution.
+
+Limitations:
+- Height is estimated from image brightness; no AI depth model is integrated yet.
+- Preview is a shaded 2D height-map, not a rotatable 3D viewport.
+- This is a 2.5D height-field editor, not full 3D sculpting.
+- No CNC toolpath simulation or G-code generation.
+- Validate every STL in suitable CAM software and confirm machine travel, tooling, and workholding before machining.

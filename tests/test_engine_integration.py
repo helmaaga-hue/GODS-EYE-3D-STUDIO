@@ -16,12 +16,31 @@ class EngineIntegrationTests(unittest.TestCase):
         self.assertEqual(len(c.nodes), 8)
         self.assertEqual(set(c.health_report()), set(c.nodes))
 
-    def test_ai_proposal_does_not_overwrite_sculpt_data(self):
+    def test_source_image_is_shared_as_validated_rgb(self):
+        p, c = self.make_coordinator()
+        source = np.zeros((8, 10, 3), dtype=np.uint8)
+        c.set_source_image(source)
+        self.assertEqual(p.source_rgb.shape, (8, 10, 3))
+        self.assertEqual(p.source_rgb.dtype, np.uint8)
+
+    def test_ai_proposal_does_not_overwrite_sculpt_data_until_approved(self):
         p, c = self.make_coordinator()
         original = np.ones((4, 4), dtype=np.float32) * .25
         c.update_height_field(original, origin="sculpt")
         c.propose_ai_height(np.ones((4, 4), dtype=np.float32) * .8)
         np.testing.assert_array_equal(p.height_field, original)
+        c.apply_ai_proposal()
+        np.testing.assert_array_equal(p.height_field, np.ones((4, 4), dtype=np.float32) * .8)
+        self.assertIsNone(p.proposed_height_field)
+
+    def test_stale_ai_proposal_cannot_replace_newer_sculpt_data(self):
+        p, c = self.make_coordinator()
+        c.update_height_field(np.full((4, 4), .2), origin="sculpt")
+        c.propose_ai_height(np.full((4, 4), .8))
+        c.update_height_field(np.full((4, 4), .4), origin="sculpt")
+        with self.assertRaises(RuntimeError):
+            c.apply_ai_proposal()
+        np.testing.assert_array_equal(p.height_field, np.full((4, 4), .4))
 
     def test_height_change_invalidates_downstream_products(self):
         p, c = self.make_coordinator()

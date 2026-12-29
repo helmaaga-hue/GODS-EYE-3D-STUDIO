@@ -8,7 +8,7 @@ import sys, os, json, zipfile, io
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, ImageFilter
-from engines.geometry import GeometryConfig, GeometryEngine
+from engines.geometry import GeometryConfig, GeometryEngine, enhance_height_field
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from PySide6.QtWidgets import (
@@ -90,6 +90,20 @@ class MainWindow(QMainWindow):
         self.strength = self._spin(25, 1, 100)
         sf.addRow("ابزار", self.tool); sf.addRow("اندازه قلم", self.brush); sf.addRow("قدرت", self.strength)
         left.addWidget(sculpt)
+
+        depth = QGroupBox("تنظیمات تبدیل تصویر به عمق")
+        df = QFormLayout(depth)
+        self.depth_gamma = self._double(1.35, 0.25, 3.0, 0.05)
+        self.depth_detail = self._double(0.25, 0.0, 1.0, 0.05)
+        self.depth_smoothing = self._double(0.6, 0.0, 3.0, 0.1)
+        self.depth_invert = QComboBox()
+        self.depth_invert.addItems(["روشن‌تر = برجسته‌تر", "تیره‌تر = برجسته‌تر"])
+        df.addRow("گامای عمق", self.depth_gamma)
+        df.addRow("حفظ جزئیات", self.depth_detail)
+        df.addRow("کاهش نویز", self.depth_smoothing)
+        df.addRow("جهت عمق", self.depth_invert)
+        left.addWidget(depth)
+
         self._button(left, "Undo", self.undo)
         self._button(left, "Redo", self.redo)
         self._button(left, "تبدیل مجدد از روشنایی تصویر", self.rebuild_height)
@@ -185,7 +199,11 @@ class MainWindow(QMainWindow):
 
     def render_preview(self):
         if self.heightmap is None: return
-        a=np.clip(self.heightmap*255,0,255).astype(np.uint8)
+        shaped = enhance_height_field(
+            self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
+            self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
+        )
+        a=np.clip(shaped*255,0,255).astype(np.uint8)
         # Simple shaded height-map preview; not a rotatable 3D viewport.
         gy,gx=np.gradient(a.astype(np.float32))
         shade=np.clip(150 - gx*0.7 - gy*0.7, 45, 230)
@@ -239,7 +257,11 @@ class MainWindow(QMainWindow):
                 max_resolution=int(self.resolution.value()),
                 fit_mode="contain",
             )
-            result = GeometryEngine().build(self.heightmap, config)
+            shaped_height = enhance_height_field(
+                self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
+                self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
+            )
+            result = GeometryEngine().build(shaped_height, config)
             report = result.validation
 
             if not report.passed:

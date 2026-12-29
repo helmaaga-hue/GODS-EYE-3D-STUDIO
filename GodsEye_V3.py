@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from PySide6.QtWidgets import QDialog, QSizePolicy
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
@@ -43,8 +44,8 @@ class ReliefCanvas(QLabel):
             self.owner.paint_at(event.position().x(), event.position().y())
 
 class Relief3DDialog(QDialog):
-    """Interactive CPU-rendered 3D view of the same closed relief mesh used for STL."""
-    def __init__(self, mesh, config, parent=None):
+    """Interactive 3D view drawn from the height grid, avoiding XY re-triangulation."""
+    def __init__(self, height_field, config, parent=None):
         super().__init__(parent)
         self.setWindowTitle("GOD'S EYE | نمای سه‌بعدی تعاملی")
         self.resize(1050, 760)
@@ -54,14 +55,45 @@ class Relief3DDialog(QDialog):
         self.canvas3d.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout.addWidget(NavigationToolbar2QT(self.canvas3d, self))
         layout.addWidget(self.canvas3d)
+
         ax = self.figure.add_subplot(111, projection="3d")
-        vertices = mesh.vertices
-        faces = mesh.faces
-        surface = ax.plot_trisurf(
-            vertices[:, 0], vertices[:, 1], vertices[:, 2],
-            triangles=faces, cmap="bone", linewidth=0.0,
-            antialiased=False, shade=True
+        heights = np.asarray(height_field, dtype=np.float32)
+        rows, cols = heights.shape
+        x = np.linspace(0.0, config.length_mm, cols, dtype=np.float32)
+        y = np.linspace(0.0, config.width_mm, rows, dtype=np.float32)
+        xx, yy = np.meshgrid(x, y)
+        zz = config.base_thickness_mm + heights * config.relief_height_mm
+
+        # Plot the top grid directly. Avoid plot_trisurf on the closed mesh:
+        # duplicated top/bottom XY vertices cause invalid projected triangulation.
+        surface = ax.plot_surface(
+            xx, yy, zz, cmap="bone", linewidth=0,
+            antialiased=True, rcount=rows, ccount=cols,
+            vmin=config.base_thickness_mm,
+            vmax=config.base_thickness_mm + config.relief_height_mm
         )
+
+        walls = []
+        for c in range(cols - 1):
+            walls.append([(x[c], y[0], zz[0, c]), (x[c+1], y[0], zz[0, c+1]),
+                          (x[c+1], y[0], 0.0), (x[c], y[0], 0.0)])
+            walls.append([(x[c], y[-1], zz[-1, c]), (x[c+1], y[-1], zz[-1, c+1]),
+                          (x[c+1], y[-1], 0.0), (x[c], y[-1], 0.0)])
+        for r in range(rows - 1):
+            walls.append([(x[0], y[r], zz[r, 0]), (x[0], y[r+1], zz[r+1, 0]),
+                          (x[0], y[r+1], 0.0), (x[0], y[r], 0.0)])
+            walls.append([(x[-1], y[r], zz[r, -1]), (x[-1], y[r+1], zz[r+1, -1]),
+                          (x[-1], y[r+1], 0.0), (x[-1], y[r], 0.0)])
+        ax.add_collection3d(Poly3DCollection(
+            walls, facecolors="#65717c", edgecolors="#39434d",
+            linewidths=0.15, alpha=1.0
+        ))
+        bottom = [[(0, 0, 0), (config.length_mm, 0, 0),
+                   (config.length_mm, config.width_mm, 0), (0, config.width_mm, 0)]]
+        ax.add_collection3d(Poly3DCollection(
+            bottom, facecolors="#303942", edgecolors="#202830", linewidths=0.2
+        ))
+
         ax.set_title("مدل برجسته | چرخش با ماوس، بزرگ‌نمایی با اسکرول")
         ax.set_xlabel("طول (mm)")
         ax.set_ylabel("عرض (mm)")
@@ -69,7 +101,6 @@ class Relief3DDialog(QDialog):
         ax.set_xlim(0, config.length_mm)
         ax.set_ylim(0, config.width_mm)
         ax.set_zlim(0, config.base_thickness_mm + config.relief_height_mm)
-        # Keep physical proportions; no hidden vertical exaggeration.
         ax.set_box_aspect((config.length_mm, config.width_mm,
                            config.base_thickness_mm + config.relief_height_mm))
         ax.view_init(elev=32, azim=-58)
@@ -343,7 +374,7 @@ class MainWindow(QMainWindow):
                     "مدل سه‌بعدی ساخته نشد:\\n" + "\\n".join(result.validation.errors)
                 )
                 return
-            dialog = Relief3DDialog(result.mesh, preview_config, self)
+            dialog = Relief3DDialog(result.height_field, preview_config, self)
             dialog.exec()
         except Exception as e:
             QMessageBox.critical(self, "خطای نمای سه‌بعدی", str(e))

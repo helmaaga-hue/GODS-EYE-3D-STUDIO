@@ -11,7 +11,7 @@ from PIL import Image, ImageOps, ImageFilter
 from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_field, MidasSmallOnnxEstimator, DepthModelUnavailable, analyze_surface)
 from engine_core.integration import EngineCoordinator
 from engine_core.shared_project import SharedProjectState
-from engines.ai.triposr_engine import TripoSROnxxEngine, TripoSRUnavailable
+from engines.ai.triposr_engine import TripoSRONNXEngine, TripoSRUnavailable
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from matplotlib.figure import Figure
@@ -360,7 +360,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
             return
         model_dir = Path(__file__).resolve().parent / "models" / "triposr"
-        engine = TripoSROnxxEngine(model_dir, threads=2)
+        engine = TripoSRONNXEngine(model_dir, threads=2)
         missing = engine.missing_models()
         if missing:
             QMessageBox.information(

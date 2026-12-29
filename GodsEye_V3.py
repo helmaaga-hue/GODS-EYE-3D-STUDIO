@@ -230,14 +230,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
             return
 
-        path, _ = QFileDialog.getSaveFileName(
-            self, "ذخیره STL", "", "STL Mesh (*.stl)"
-        )
-        if not path:
-            return
-        if not path.lower().endswith(".stl"):
-            path += ".stl"
-
         try:
             config = GeometryConfig(
                 length_mm=float(self.length.value()),
@@ -251,35 +243,43 @@ class MainWindow(QMainWindow):
             report = result.validation
 
             if not report.passed:
-                details = "\\n".join(report.errors)
+                details = "\n".join(report.errors)
                 QMessageBox.critical(
                     self, "اعتبارسنجی هندسه ناموفق",
-                    "خروجی STL ذخیره نشد.\\n\\n" + details
+                    "خروجی STL ذخیره نشد.\n\n" + details
                 )
                 return
 
-            warning_text = "\\n".join(report.warnings)
+            warning_text = "\n".join(report.warnings) if report.warnings else "هشداری ثبت نشد."
             summary = (
-                f"تعداد رأس‌ها: {report.vertex_count:,}\\n"
-                f"تعداد وجه‌ها: {report.face_count:,}\\n"
-                f"حجم تقریبی: {report.volume_mm3:,.2f} mm³\\n"
-                f"ابعاد قطعه: {config.length_mm:g} × {config.width_mm:g} mm\\n\\n"
-                "اعتبارسنجی ساختاری اولیه موفق بود؛ اما این بررسی، "
-                "جایگزین بررسی CAM و کنترل ابزار و دستگاه نیست.\\n\\n"
-                + warning_text
-                + "\\n\\nآیا می‌خواهید فایل STL را ذخیره کنید؟"
+                f"نتیجه: اعتبارسنجی ساختاری اولیه موفق\n"
+                f"تعداد رأس‌ها: {report.vertex_count:,}\n"
+                f"تعداد وجه‌ها: {report.face_count:,}\n"
+                f"حجم تقریبی: {report.volume_mm3:,.2f} mm³\n"
+                f"ابعاد قطعه: {config.length_mm:g} × {config.width_mm:g} mm\n\n"
+                "توجه: این بررسی جایگزین کنترل CAM، ابزار و دستگاه نیست.\n\n"
+                f"هشدارها:\n{warning_text}\n\n"
+                "برای ادامه، ابتدا تأیید کنید."
             )
             answer = QMessageBox.question(
-                self, "تأیید نهایی خروجی STL", summary,
+                self, "گزارش اعتبارسنجی هندسه", summary,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No
             )
             if answer != QMessageBox.Yes:
                 return
 
+            path, _ = QFileDialog.getSaveFileName(
+                self, "ذخیره STL", "", "STL Mesh (*.stl)"
+            )
+            if not path:
+                return
+            if not path.lower().endswith(".stl"):
+                path += ".stl"
+
             GeometryEngine().export_stl(result, path)
             QMessageBox.information(
                 self, "خروجی ذخیره شد",
-                f"STL ذخیره شد:\\n{path}\\n\\n"
+                f"STL ذخیره شد:\n{path}\n\n"
                 "پیش از ماشین‌کاری، آن را در نرم‌افزار CAM بررسی کنید."
             )
             self.statusBar().showMessage("STL با اعتبارسنجی ساختاری ذخیره شد.")

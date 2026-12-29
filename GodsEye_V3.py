@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, ImageFilter
 from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_field, MidasSmallOnnxEstimator, DepthModelUnavailable)
+from engine_core.integration import EngineCoordinator
+from engine_core.shared_project import SharedProjectState
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from matplotlib.figure import Figure
@@ -122,6 +124,8 @@ class MainWindow(QMainWindow):
         self.undo_stack = []
         self.redo_stack = []
         self.preview_rect = None
+        self.shared_project = SharedProjectState("untitled", 1800, 200, 20, 8)
+        self.engine_coordinator = EngineCoordinator(self.shared_project)
         self._build_ui()
 
     def _build_ui(self):
@@ -302,8 +306,22 @@ class MainWindow(QMainWindow):
         self.heightmap=np.clip(self.heightmap,0,1)
         self.render_preview()
 
+    def _sync_engine_state(self, origin="ui"):
+        if self.heightmap is None:
+            return
+        self.shared_project.length_mm = float(self.length.value())
+        self.shared_project.width_mm = float(self.width.value())
+        self.shared_project.relief_height_mm = float(self.relief.value())
+        self.shared_project.base_thickness_mm = float(self.base.value())
+        self.shared_project.mask = None if self.mask is None else self.mask.copy()
+        self.engine_coordinator.update_height_field(self.heightmap, origin=origin)
+
+    def engine_health_report(self):
+        return self.engine_coordinator.health_report()
+
     def render_preview(self):
         if self.heightmap is None: return
+        self._sync_engine_state(origin="editor")
         shaped = enhance_height_field(
             self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
             self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
@@ -367,7 +385,12 @@ class MainWindow(QMainWindow):
                 self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
                 self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
             )
-            result = GeometryEngine().build(shaped, preview_config)
+            self.shared_project.length_mm = preview_config.length_mm
+            self.shared_project.width_mm = preview_config.width_mm
+            self.shared_project.relief_height_mm = preview_config.relief_height_mm
+            self.shared_project.base_thickness_mm = preview_config.base_thickness_mm
+            self.engine_coordinator.update_height_field(shaped, origin="preview_request")
+            result = self.engine_coordinator.build_geometry(max_resolution=128, fit_mode="contain")
             if not result.validation.passed:
                 QMessageBox.critical(
                     self, "خطای هندسه",
@@ -397,7 +420,12 @@ class MainWindow(QMainWindow):
                 self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
                 self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
             )
-            result = GeometryEngine().build(shaped_height, config)
+            self.shared_project.length_mm = config.length_mm
+            self.shared_project.width_mm = config.width_mm
+            self.shared_project.relief_height_mm = config.relief_height_mm
+            self.shared_project.base_thickness_mm = config.base_thickness_mm
+            self.engine_coordinator.update_height_field(shaped_height, origin="stl_export_request")
+            result = self.engine_coordinator.build_geometry(max_resolution=config.max_resolution, fit_mode=config.fit_mode)
             report = result.validation
 
             if not report.passed:
@@ -425,6 +453,7 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.Yes:
                 return
+            self.engine_coordinator.require_export_approval()
 
             path, _ = QFileDialog.getSaveFileName(
                 self, "ذخیره STL", "", "STL Mesh (*.stl)"

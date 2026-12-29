@@ -8,7 +8,7 @@ import sys, os, json, zipfile, io
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, ImageFilter
-from engines.geometry import GeometryConfig, GeometryEngine, enhance_height_field
+from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_field, MidasSmallOnnxEstimator, DepthModelUnavailable)
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from PySide6.QtWidgets import (
@@ -47,6 +47,8 @@ class MainWindow(QMainWindow):
         self.heightmap = None
         self.mask = None
         self.source_path = None
+        self.source_rgb = None
+        self.depth_source = 'brightness'
         self.undo_stack = []
         self.redo_stack = []
         self.preview_rect = None
@@ -70,6 +72,7 @@ class MainWindow(QMainWindow):
         self._button(fl, "باز کردن تصویر", self.open_image)
         self._button(fl, "باز کردن پروژه GEYE", self.load_project)
         self._button(fl, "ذخیره پروژه GEYE", self.save_project)
+        self._button(fl, "تخمین عمق هوشمند آفلاین از عکس", self.estimate_photo_depth)
         self._button(fl, "خروجی STL", self.export_stl)
         left.addWidget(files)
 
@@ -123,17 +126,46 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "انتخاب تصویر", "", "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)")
         if not path: return
         try:
-            image = Image.open(path).convert("L")
-            image.thumbnail((900, 900), Image.Resampling.LANCZOS)
-            arr = np.asarray(image, dtype=np.float32) / 255.0
+            rgb_image = Image.open(path).convert("RGB")
+            rgb_image.thumbnail((900, 900), Image.Resampling.LANCZOS)
+            self.source_rgb = np.asarray(rgb_image, dtype=np.uint8).copy()
+            arr = np.asarray(rgb_image.convert("L"), dtype=np.float32) / 255.0
             self.source_path = path
+            self.depth_source = 'brightness'
             self.heightmap = arr
             self.mask = np.zeros(arr.shape, dtype=np.float32)
             self.undo_stack.clear(); self.redo_stack.clear()
             self.render_preview()
-            self.statusBar().showMessage(f"تصویر بارگذاری شد: {Path(path).name} | ارتفاع از روشنایی تصویر")
+            self.statusBar().showMessage(f"تصویر رنگی حفظ شد: {Path(path).name} | عمق فعلی از روشنایی است؛ برای تخمین AI دکمه مربوط را بزنید.")
         except Exception as e:
             QMessageBox.critical(self, "خطا", str(e))
+
+    def estimate_photo_depth(self):
+        if self.source_rgb is None:
+            QMessageBox.warning(self, "توجه", "ابتدا یک عکس جدید باز کنید. پروژه‌های قدیمی تصویر رنگی اصلی را نگه نمی‌دارند.")
+            return
+        model_path = Path(__file__).resolve().parent / "models" / "midas_small.onnx"
+        try:
+            self.statusBar().showMessage("در حال تخمین عمق آفلاین با CPU...")
+            QApplication.processEvents()
+            estimator = MidasSmallOnnxEstimator(model_path)
+            depth = estimator.estimate(self.source_rgb)
+            self._snapshot()
+            self.heightmap = depth
+            self.depth_source = 'midas-small-onnx'
+            self.render_preview()
+            self.statusBar().showMessage("نقشه عمق نسبی از مدل آفلاین ساخته شد؛ عمق واقعی و اندازه‌گیری‌شده نیست.")
+            QMessageBox.information(
+                self, "تخمین عمق تکمیل شد",
+                "نقشه عمق نسبی از مدل آفلاین ساخته شد. بخش‌های نزدیک‌تر معمولاً برجسته‌تر هستند. "
+                "قبل از خروجی STL، مدل را از چند زاویه بررسی کنید."
+            )
+        except DepthModelUnavailable as e:
+            self.statusBar().showMessage("مدل عمق آفلاین در دسترس نیست.")
+            QMessageBox.warning(self, "مدل هوش مصنوعی نصب نیست", str(e))
+        except Exception as e:
+            self.statusBar().showMessage("تخمین عمق ناموفق بود.")
+            QMessageBox.critical(self, "خطای تخمین عمق", str(e))
 
     def rebuild_height(self):
         if self.heightmap is None: return
@@ -142,6 +174,8 @@ class MainWindow(QMainWindow):
             im = Image.open(self.source_path).convert("L")
             im.thumbnail((900,900), Image.Resampling.LANCZOS)
             self.heightmap = np.asarray(im, dtype=np.float32)/255.0
+            self.source_rgb = np.asarray(Image.open(self.source_path).convert("RGB").resize(im.size), dtype=np.uint8).copy()
+            self.depth_source = 'brightness'
             self.mask = np.zeros(self.heightmap.shape, dtype=np.float32)
         self.render_preview()
 
@@ -239,7 +273,7 @@ class MainWindow(QMainWindow):
             self.length.setValue(meta.get("length",1800)); self.width.setValue(meta.get("width",200))
             self.relief.setValue(meta.get("relief",20)); self.base.setValue(meta.get("base",8))
             self.resolution.setValue(meta.get("resolution",240))
-            self.source_path=None; self.undo_stack.clear(); self.redo_stack.clear()
+            self.source_path=None; self.source_rgb=None; self.depth_source='project-depth'; self.undo_stack.clear(); self.redo_stack.clear()
             self.render_preview(); self.statusBar().showMessage("پروژه باز شد")
         except Exception as e: QMessageBox.critical(self,"خطا",str(e))
 

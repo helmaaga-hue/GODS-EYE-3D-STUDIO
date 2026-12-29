@@ -11,6 +11,9 @@ from PIL import Image, ImageOps, ImageFilter
 from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_field, MidasSmallOnnxEstimator, DepthModelUnavailable)
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from PySide6.QtWidgets import QDialog, QSizePolicy
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
     QVBoxLayout, QHBoxLayout, QFormLayout, QDoubleSpinBox, QSpinBox,
@@ -38,6 +41,42 @@ class ReliefCanvas(QLabel):
     def mouseMoveEvent(self, event):
         if event.buttons() & Qt.LeftButton and self.owner:
             self.owner.paint_at(event.position().x(), event.position().y())
+
+class Relief3DDialog(QDialog):
+    """Interactive CPU-rendered 3D view of the same closed relief mesh used for STL."""
+    def __init__(self, mesh, config, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("GOD'S EYE | نمای سه‌بعدی تعاملی")
+        self.resize(1050, 760)
+        layout = QVBoxLayout(self)
+        self.figure = Figure(figsize=(10, 7), dpi=90)
+        self.canvas3d = FigureCanvasQTAgg(self.figure)
+        self.canvas3d.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        layout.addWidget(NavigationToolbar2QT(self.canvas3d, self))
+        layout.addWidget(self.canvas3d)
+        ax = self.figure.add_subplot(111, projection="3d")
+        vertices = mesh.vertices
+        faces = mesh.faces
+        surface = ax.plot_trisurf(
+            vertices[:, 0], vertices[:, 1], vertices[:, 2],
+            triangles=faces, cmap="bone", linewidth=0.0,
+            antialiased=False, shade=True
+        )
+        ax.set_title("مدل برجسته | چرخش با ماوس، بزرگ‌نمایی با اسکرول")
+        ax.set_xlabel("طول (mm)")
+        ax.set_ylabel("عرض (mm)")
+        ax.set_zlabel("ارتفاع (mm)")
+        ax.set_xlim(0, config.length_mm)
+        ax.set_ylim(0, config.width_mm)
+        ax.set_zlim(0, config.base_thickness_mm + config.relief_height_mm)
+        # Keep physical proportions; no hidden vertical exaggeration.
+        ax.set_box_aspect((config.length_mm, config.width_mm,
+                           config.base_thickness_mm + config.relief_height_mm))
+        ax.view_init(elev=32, azim=-58)
+        self.figure.colorbar(surface, ax=ax, shrink=0.55, pad=0.10, label="ارتفاع (mm)")
+        self.figure.tight_layout()
+        self.canvas3d.draw()
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -73,6 +112,7 @@ class MainWindow(QMainWindow):
         self._button(fl, "باز کردن پروژه GEYE", self.load_project)
         self._button(fl, "ذخیره پروژه GEYE", self.save_project)
         self._button(fl, "تخمین عمق هوشمند آفلاین از عکس", self.estimate_photo_depth)
+        self._button(fl, "نمای سه‌بعدی تعاملی", self.show_3d_preview)
         self._button(fl, "خروجی STL", self.export_stl)
         left.addWidget(files)
 
@@ -276,6 +316,37 @@ class MainWindow(QMainWindow):
             self.source_path=None; self.source_rgb=None; self.depth_source='project-depth'; self.undo_stack.clear(); self.redo_stack.clear()
             self.render_preview(); self.statusBar().showMessage("پروژه باز شد")
         except Exception as e: QMessageBox.critical(self,"خطا",str(e))
+
+    def show_3d_preview(self):
+        if self.heightmap is None:
+            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
+            return
+        try:
+            # Preview is intentionally lower resolution for the older CPU/GPU.
+            # STL export continues to use the user's full selected resolution.
+            preview_config = GeometryConfig(
+                length_mm=float(self.length.value()),
+                width_mm=float(self.width.value()),
+                relief_height_mm=float(self.relief.value()),
+                base_thickness_mm=float(self.base.value()),
+                max_resolution=128,
+                fit_mode="contain",
+            )
+            shaped = enhance_height_field(
+                self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
+                self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
+            )
+            result = GeometryEngine().build(shaped, preview_config)
+            if not result.validation.passed:
+                QMessageBox.critical(
+                    self, "خطای هندسه",
+                    "مدل سه‌بعدی ساخته نشد:\\n" + "\\n".join(result.validation.errors)
+                )
+                return
+            dialog = Relief3DDialog(result.mesh, preview_config, self)
+            dialog.exec()
+        except Exception as e:
+            QMessageBox.critical(self, "خطای نمای سه‌بعدی", str(e))
 
     def export_stl(self):
         if self.heightmap is None:

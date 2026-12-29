@@ -32,6 +32,7 @@ class ReliefCanvas(QLabel):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.owner:
+            self.owner._snapshot()
             self.owner.paint_at(event.position().x(), event.position().y())
 
     def mouseMoveEvent(self, event):
@@ -84,7 +85,7 @@ class MainWindow(QMainWindow):
         left.addWidget(dims)
 
         sculpt = QGroupBox("ویرایش موضعی"); sf = QFormLayout(sculpt)
-        self.tool = QComboBox(); self.tool.addItems(["افزایش ارتفاع", "کاهش ارتفاع", "نرم‌سازی", "ماسک محافظ"])
+        self.tool = QComboBox(); self.tool.addItems(["افزایش ارتفاع", "کاهش ارتفاع", "نرم‌سازی", "ماسک محافظ", "پاک کردن ماسک"])
         self.brush = self._spin(30, 2, 300)
         self.strength = self._spin(25, 1, 100)
         sf.addRow("ابزار", self.tool); sf.addRow("اندازه قلم", self.brush); sf.addRow("قدرت", self.strength)
@@ -166,13 +167,19 @@ class MainWindow(QMainWindow):
         fall=np.clip(1-dist/radius,0,1)
         amount=(self.strength.value()/100.0)*0.08*fall
         mode=self.tool.currentIndex()
-        if mode == 0: self.heightmap[y0:y1,x0:x1] += amount
-        elif mode == 1: self.heightmap[y0:y1,x0:x1] -= amount
-        elif mode == 2:
-            region=self.heightmap[y0:y1,x0:x1]
-            blur=np.asarray(Image.fromarray(np.uint8(np.clip(self.heightmap,0,1)*255)).filter(ImageFilter.GaussianBlur(2)),dtype=np.float32)/255
-            self.heightmap[y0:y1,x0:x1] = region*(1-0.35*fall)+blur[y0:y1,x0:x1]*(0.35*fall)
-        else: self.mask[y0:y1,x0:x1]=np.maximum(self.mask[y0:y1,x0:x1],fall)
+        if mode == 3:
+            self.mask[y0:y1,x0:x1]=np.maximum(self.mask[y0:y1,x0:x1],fall)
+        elif mode == 4:
+            self.mask[y0:y1,x0:x1]=np.maximum(0,self.mask[y0:y1,x0:x1]-fall)
+        else:
+            editable=(self.mask[y0:y1,x0:x1] < 0.5).astype(np.float32)
+            if mode == 0: self.heightmap[y0:y1,x0:x1] += amount*editable
+            elif mode == 1: self.heightmap[y0:y1,x0:x1] -= amount*editable
+            elif mode == 2:
+                region=self.heightmap[y0:y1,x0:x1]
+                blur=np.asarray(Image.fromarray(np.uint8(np.clip(self.heightmap,0,1)*255)).filter(ImageFilter.GaussianBlur(2)),dtype=np.float32)/255
+                blend=0.35*fall*editable
+                self.heightmap[y0:y1,x0:x1] = region*(1-blend)+blur[y0:y1,x0:x1]*blend
         self.heightmap=np.clip(self.heightmap,0,1)
         self.render_preview()
 

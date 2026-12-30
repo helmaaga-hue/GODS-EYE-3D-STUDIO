@@ -147,6 +147,8 @@ class MeshyCloudEngine:
                 "should_texture": False,
                 "target_formats": ["glb"],
                 "image_enhancement": True,
+                "should_remesh": True,
+                "target_polycount": 50000,
                 "origin_at": "bottom",
             },
         )

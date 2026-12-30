@@ -17,6 +17,7 @@ class SharedProjectState:
     proposal_revision: int = -1
     mask: np.ndarray | None = None
     mesh: Any = None
+    ai_mesh: Any = None
     validation: Any = None
     material: str = "marble"
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -41,6 +42,28 @@ class SharedProjectState:
         self.source_rgb = np.asarray(np.clip(arr, 0, 255), dtype=np.uint8).copy()
         self.proposed_height_field = None
         self.proposal_revision = -1
+        self.ai_mesh = None
+        self.metadata["geometry_source"] = "image_heightfield"
+
+    def set_ai_mesh(self, mesh: Any) -> None:
+        if mesh is None or not hasattr(mesh, "vertices") or not hasattr(mesh, "faces"):
+            raise ValueError("AI mesh must provide vertices and triangular faces")
+        vertices = np.asarray(mesh.vertices)
+        faces = np.asarray(mesh.faces)
+        if vertices.ndim != 2 or vertices.shape[1] != 3 or len(vertices) < 4:
+            raise ValueError("AI mesh vertices are invalid")
+        if faces.ndim != 2 or faces.shape[1] != 3 or len(faces) < 4:
+            raise ValueError("AI mesh faces are invalid")
+        if not np.isfinite(vertices).all():
+            raise ValueError("AI mesh contains non-finite coordinates")
+        self.ai_mesh = mesh.copy()
+        self.revision += 1
+        self.mesh = None
+        self.validation = None
+        self.geometry_revision = -1
+        self.preview_revision = -1
+        self.export_revision = -1
+        self.metadata["geometry_source"] = "triposr_mesh"
 
     def set_ai_proposal(self, height_field: np.ndarray) -> None:
         arr = np.asarray(height_field, dtype=np.float32)
@@ -64,6 +87,8 @@ class SharedProjectState:
         self.geometry_revision = -1
         self.preview_revision = -1
         self.export_revision = -1
+        self.ai_mesh = None
+        self.metadata["geometry_source"] = "sculpt_heightfield"
         self.metadata["last_height_change_origin"] = origin
         return self.revision
 

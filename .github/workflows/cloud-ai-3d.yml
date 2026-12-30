@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       image_url:
-        description: "HTTPS direct image URL (use a temporary/revocable link; do not paste a private or permanent secret URL)"
-        required: true
+        description: "Optional public HTTPS image URL. For private links, leave blank and configure the GODSEYE_IMAGE_URL repository secret."
+        required: false
         type: string
       model_resolution:
         description: "TripoSR volume resolution"
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      IMAGE_URL: ${{ inputs.image_url }}
+      IMAGE_URL: ${{ inputs.image_url || secrets.GODSEYE_IMAGE_URL }}
       MODEL_RESOLUTION: ${{ inputs.model_resolution }}
       OBJECT_SIZE_MM: ${{ inputs.object_size_mm }}
       STOCK_LENGTH_MM: ${{ inputs.stock_length_mm }}
@@ -98,13 +98,21 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "numpy>=1.26,<2.3" pillow trimesh scipy "scikit-image>=0.22" "onnxruntime>=1.17"
 
+      - name: Check and mask image URL
+        shell: bash
+        run: |
+          if [ -z "$IMAGE_URL" ]; then
+            echo "Set the optional image_url input or add repository secret GODSEYE_IMAGE_URL."
+            exit 1
+          fi
+          echo "::add-mask::$IMAGE_URL"
+
       - name: Download and verify TripoSR model weights
         run: python scripts/download_triposr_models.py
 
       - name: Run 3D reconstruction and CNC relief generation
         shell: bash
         run: |
-          echo "::add-mask::$IMAGE_URL"
           python scripts/run_cloud_triposr.py \
             --image-url "$IMAGE_URL" \
             --input cloud-input/source.png \

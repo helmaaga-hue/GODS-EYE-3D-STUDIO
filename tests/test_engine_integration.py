@@ -1,5 +1,6 @@
 import unittest
 import numpy as np
+import trimesh
 from engine_core.shared_project import SharedProjectState
 from engine_core.integration import EngineCoordinator
 
@@ -15,6 +16,16 @@ class EngineIntegrationTests(unittest.TestCase):
         p, c = self.make_coordinator()
         self.assertEqual(len(c.nodes), 8)
         self.assertEqual(set(c.health_report()), set(c.nodes))
+
+    def test_ai_mesh_flows_through_coordinator_into_geometry(self):
+        p, c = self.make_coordinator()
+        c.set_ai_mesh(trimesh.creation.icosphere(subdivisions=2, radius=1.0))
+        self.assertEqual(p.metadata["geometry_source"], "triposr_mesh")
+        result = c.build_geometry(max_resolution=64, fit_mode="contain")
+        self.assertTrue(result.validation.passed, result.validation.errors)
+        self.assertIsNotNone(p.mesh)
+        self.assertEqual(p.geometry_revision, p.revision)
+        self.assertTrue(any("TripoSR" in note for note in result.notes))
 
     def test_source_image_is_shared_as_validated_rgb(self):
         p, c = self.make_coordinator()

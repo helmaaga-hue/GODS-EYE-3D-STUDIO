@@ -5,6 +5,7 @@ Editable 2.5D height-field relief editor for Windows.
 This is not a full 3D sculpting/CAM system and does not generate G-code.
 """
 import sys, os, json, zipfile, io
+import trimesh
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, ImageFilter
@@ -371,7 +372,7 @@ class MainWindow(QMainWindow):
 
 
     def open_relief_cnc(self):
-        if self.heightmap is None:
+        if self.heightmap is None and self.shared_project.ai_mesh is None:
             QMessageBox.warning(self, "توجه", "برای شروع مسیر RELIEF CNC ابتدا تصویر را باز کنید یا پروژه GEYE را بارگذاری کنید.")
             return
         dialog = QDialog(self)
@@ -441,6 +442,16 @@ class MainWindow(QMainWindow):
             preview = AIObject3DDialog(result, self)
             if preview.exec() != QDialog.Accepted:
                 return
+            import_answer = QMessageBox.question(
+                self, "انتقال به RELIEF CNC",
+                "مدل کامل TripoSR آماده است. آیا همین مش سه‌بعدی به پروژه مشترک منتقل شود تا Geometry آن را به نقش‌برجسته با پشت صاف تبدیل کند؟",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
+            )
+            if import_answer == QMessageBox.Yes:
+                self.engine_coordinator.set_ai_mesh(result.mesh)
+                self.statusBar().showMessage("مش واقعی TripoSR به پروژه مشترک منتقل شد؛ در حال ساخت نقش‌برجسته CNC...")
+                QApplication.processEvents()
+                self.show_3d_preview()
             filters = "GLB Mesh (*.glb);;Wavefront OBJ (*.obj);;STL Mesh (*.stl);;PLY Mesh (*.ply)"
             path, selected = QFileDialog.getSaveFileName(self, "ذخیره مدل سه‌بعدی", "", filters)
             if not path:
@@ -610,12 +621,15 @@ class MainWindow(QMainWindow):
         path,_=QFileDialog.getSaveFileName(self,"ذخیره پروژه","","GOD'S EYE Project (*.geye)")
         if not path: return
         if not path.lower().endswith(".geye"): path += ".geye"
-        meta={"version":VERSION,"length":self.length.value(),"width":self.width.value(),"relief":self.relief.value(),"base":self.base.value(),"resolution":self.resolution.value()}
+        meta={"version":VERSION,"length":self.length.value(),"width":self.width.value(),"relief":self.relief.value(),"base":self.base.value(),"resolution":self.resolution.value(),"has_ai_mesh":self.shared_project.ai_mesh is not None}
         try:
             with zipfile.ZipFile(path,"w",zipfile.ZIP_DEFLATED) as z:
                 z.writestr("settings.json",json.dumps(meta,ensure_ascii=False))
                 b=io.BytesIO(); np.save(b,self.heightmap); z.writestr("heightmap.npy",b.getvalue())
                 b=io.BytesIO(); np.save(b,self.mask); z.writestr("mask.npy",b.getvalue())
+                if self.shared_project.ai_mesh is not None:
+                    b=io.BytesIO(); np.save(b,np.asarray(self.shared_project.ai_mesh.vertices,dtype=np.float32)); z.writestr("ai_mesh_vertices.npy",b.getvalue())
+                    b=io.BytesIO(); np.save(b,np.asarray(self.shared_project.ai_mesh.faces,dtype=np.int32)); z.writestr("ai_mesh_faces.npy",b.getvalue())
             self.statusBar().showMessage("پروژه ذخیره شد")
         except Exception as e: QMessageBox.critical(self,"خطا",str(e))
 
@@ -633,12 +647,17 @@ class MainWindow(QMainWindow):
             self.source_path=None; self.source_rgb=None; self.shared_project.source_rgb=None
             self.engine_coordinator.discard_ai_proposal()
             self.depth_source='project-depth'; self.undo_stack.clear(); self.redo_stack.clear()
-            self.render_preview(); self.statusBar().showMessage("پروژه باز شد")
+            self.render_preview()
+            if "ai_mesh_vertices.npy" in z.namelist() and "ai_mesh_faces.npy" in z.namelist():
+                vertices=np.load(io.BytesIO(z.read("ai_mesh_vertices.npy")))
+                faces=np.load(io.BytesIO(z.read("ai_mesh_faces.npy")))
+                self.engine_coordinator.set_ai_mesh(trimesh.Trimesh(vertices=vertices, faces=faces, process=False))
+            self.statusBar().showMessage("پروژه باز شد")
         except Exception as e: QMessageBox.critical(self,"خطا",str(e))
 
     def show_3d_preview(self):
-        if self.heightmap is None:
-            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
+        if self.heightmap is None and self.shared_project.ai_mesh is None:
+            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر یا مش سه‌بعدی وارد کنید.")
             return
         try:
             # Preview is intentionally lower resolution for the older CPU/GPU.
@@ -651,15 +670,16 @@ class MainWindow(QMainWindow):
                 max_resolution=128,
                 fit_mode="contain",
             )
-            shaped = enhance_height_field(
-                self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
-                self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
-            )
             self.shared_project.length_mm = preview_config.length_mm
             self.shared_project.width_mm = preview_config.width_mm
             self.shared_project.relief_height_mm = preview_config.relief_height_mm
             self.shared_project.base_thickness_mm = preview_config.base_thickness_mm
-            self.engine_coordinator.update_height_field(shaped, origin="preview_request")
+            if self.shared_project.ai_mesh is None:
+                shaped = enhance_height_field(
+                    self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
+                    self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
+                )
+                self.engine_coordinator.update_height_field(shaped, origin="preview_request")
             result = self.engine_coordinator.build_geometry(max_resolution=128, fit_mode="contain")
             if not result.validation.passed:
                 QMessageBox.critical(
@@ -674,14 +694,18 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "خطای نمای سه‌بعدی", str(e))
 
     def show_cnc_diagnostics(self):
-        if self.heightmap is None:
-            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
+        if self.heightmap is None and self.shared_project.ai_mesh is None:
+            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر یا مش سه‌بعدی وارد کنید.")
             return
         try:
-            shaped = enhance_height_field(
-                self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
-                self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
-            )
+            if self.shared_project.ai_mesh is not None:
+                geometry = self.engine_coordinator.build_geometry(max_resolution=128, fit_mode="contain")
+                shaped = geometry.height_field
+            else:
+                shaped = enhance_height_field(
+                    self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
+                    self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
+                )
             report = analyze_surface(
                 shaped, float(self.length.value()), float(self.width.value()),
                 float(self.relief.value())
@@ -701,8 +725,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "خطای تحلیل سطح", str(e))
 
     def export_stl(self):
-        if self.heightmap is None:
-            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر باز کنید.")
+        if self.heightmap is None and self.shared_project.ai_mesh is None:
+            QMessageBox.warning(self, "توجه", "ابتدا یک تصویر یا مش سه‌بعدی وارد کنید.")
             return
 
         try:
@@ -714,15 +738,16 @@ class MainWindow(QMainWindow):
                 max_resolution=int(self.resolution.value()),
                 fit_mode="contain",
             )
-            shaped_height = enhance_height_field(
-                self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
-                self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
-            )
             self.shared_project.length_mm = config.length_mm
             self.shared_project.width_mm = config.width_mm
             self.shared_project.relief_height_mm = config.relief_height_mm
             self.shared_project.base_thickness_mm = config.base_thickness_mm
-            self.engine_coordinator.update_height_field(shaped_height, origin="stl_export_request")
+            if self.shared_project.ai_mesh is None:
+                shaped_height = enhance_height_field(
+                    self.heightmap, self.depth_gamma.value(), self.depth_detail.value(),
+                    self.depth_smoothing.value(), self.depth_invert.currentIndex() == 1
+                )
+                self.engine_coordinator.update_height_field(shaped_height, origin="stl_export_request")
             result = self.engine_coordinator.build_geometry(max_resolution=config.max_resolution, fit_mode=config.fit_mode)
             report = result.validation
 

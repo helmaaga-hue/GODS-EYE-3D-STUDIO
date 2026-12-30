@@ -48,7 +48,7 @@ class TripoSRONNXEngine:
         self._sessions = {}
 
     def missing_models(self) -> list[str]:
-        return [name for name, filename in self.FILES.items() if not (self.model_dir / filename).is_file()]
+        return [filename for filename in self.FILES.values() if not (self.model_dir / filename).is_file()]
 
     def _session(self, name: str):
         if name in self._sessions:

@@ -20,8 +20,8 @@ class TripoSRContractTests(unittest.TestCase):
     def test_grid_points_are_in_triposr_domain(self):
         points = TripoSRONNXEngine._points(0, 16, 4)
         self.assertEqual(points.shape, (16, 3))
-        self.assertAlmostEqual(float(points.min()), -0.87, places=5)
-        self.assertLessEqual(float(points.max()), 0.87)
+        np.testing.assert_allclose(points.min(), -0.87, rtol=0.0, atol=1e-6)
+        self.assertLessEqual(float(points.max()), 0.87 + 1e-6)
 
     def test_resolution_is_guarded(self):
         engine = TripoSRONNXEngine("not-present")

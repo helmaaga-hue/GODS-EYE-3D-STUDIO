@@ -197,14 +197,23 @@ class AIObject3DDialog(QDialog):
         notes.setStyleSheet("color:#e2c58a;padding:8px;")
         root.addWidget(notes)
         actions = QHBoxLayout()
-        save = QPushButton("ذخیره مدل سه‌بعدی")
+        self.transfer_requested = False
+        transfer = QPushButton("استفاده از این مدل در RELIEF CNC")
+        transfer.setStyleSheet("background:#176b52;border:1px solid #3bb58c;font-weight:600;")
+        transfer.clicked.connect(self._accept_for_relief)
+        save = QPushButton("فقط ذخیره مدل سه‌بعدی")
         save.clicked.connect(self.accept)
-        close = QPushButton("بستن")
+        close = QPushButton("بستن بدون انتقال")
         close.clicked.connect(self.reject)
+        actions.addWidget(transfer)
         actions.addWidget(save)
         actions.addWidget(close)
         root.addLayout(actions)
         self._draw()
+
+    def _accept_for_relief(self):
+        self.transfer_requested = True
+        self.accept()
 
     def _draw(self):
         self.figure.clear()
@@ -442,14 +451,11 @@ class MainWindow(QMainWindow):
             preview = AIObject3DDialog(result, self)
             if preview.exec() != QDialog.Accepted:
                 return
-            import_answer = QMessageBox.question(
-                self, "انتقال به RELIEF CNC",
-                "مدل کامل TripoSR آماده است. آیا همین مش سه‌بعدی به پروژه مشترک منتقل شود تا Geometry آن را به نقش‌برجسته با پشت صاف تبدیل کند؟",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
-            )
-            if import_answer == QMessageBox.Yes:
+            if preview.transfer_requested:
                 self.engine_coordinator.set_ai_mesh(result.mesh)
-                self.statusBar().showMessage("مش واقعی TripoSR به پروژه مشترک منتقل شد؛ در حال ساخت نقش‌برجسته CNC...")
+                self.statusBar().showMessage(
+                    f"مش TripoSR وارد پروژه شد: {result.vertex_count:,} رأس و {result.face_count:,} وجه؛ در حال ساخت نقش‌برجسته CNC..."
+                )
                 QApplication.processEvents()
                 self.show_3d_preview()
             filters = "GLB Mesh (*.glb);;Wavefront OBJ (*.obj);;STL Mesh (*.stl);;PLY Mesh (*.ply)"
@@ -689,6 +695,10 @@ class MainWindow(QMainWindow):
                 )
                 return
             self.engine_coordinator.mark_preview_complete()
+            if self.shared_project.ai_mesh is not None:
+                self.statusBar().showMessage(
+                    f"پیش‌نمایش RELIEF از مش AI ساخته شد | دامنه ارتفاع: {float(result.height_field.max()-result.height_field.min()):.3f}"
+                )
             dialog = Relief3DDialog(result.height_field, preview_config, self)
             dialog.exec()
         except Exception as e:

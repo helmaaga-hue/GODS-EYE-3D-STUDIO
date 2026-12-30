@@ -101,15 +101,10 @@ jobs:
       - name: Download and verify TripoSR model weights
         run: python scripts/download_triposr_models.py
 
-      - name: Download the authorized input image
-        shell: bash
-        run: |
-          echo "::add-mask::$IMAGE_URL"
-          python scripts/download_cloud_image.py --url "$IMAGE_URL" --output cloud-input/source.png
-
       - name: Run 3D reconstruction and CNC relief generation
         shell: bash
         run: |
+          echo "::add-mask::$IMAGE_URL"
           python scripts/run_cloud_triposr.py \
             --image-url "$IMAGE_URL" \
             --input cloud-input/source.png \

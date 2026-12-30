@@ -282,8 +282,13 @@ class MainWindow(QMainWindow):
         self._button(fl, "باز کردن تصویر", self.open_image)
         self._button(fl, "باز کردن پروژه GEYE", self.load_project)
         self._button(fl, "ذخیره پروژه GEYE", self.save_project)
+        workflows = QGroupBox("مسیرهای مستقل ساخت")
+        wf = QVBoxLayout(workflows)
+        self._button(wf, "AI 3D | بازسازی حجم کامل از عکس", self.generate_ai_3d_object)
+        self._button(wf, "RELIEF CNC | کارگاه نقش‌برجسته سنگی", self.open_relief_cnc)
+        left.addWidget(workflows)
+
         self._button(fl, "تخمین عمق هوشمند آفلاین از عکس", self.estimate_photo_depth)
-        self._button(fl, "تولید مدل سه‌بعدی کامل با TripoSR", self.generate_ai_3d_object)
         self._button(fl, "نمای سه‌بعدی تعاملی", self.show_3d_preview)
         self._button(fl, "گزارش آماده‌سازی CNC", self.show_cnc_diagnostics)
         self._button(fl, "خروجی STL", self.export_stl)
@@ -354,6 +359,38 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "خطا", str(e))
 
+
+    def open_relief_cnc(self):
+        if self.heightmap is None:
+            QMessageBox.warning(self, "توجه", "برای شروع مسیر RELIEF CNC ابتدا تصویر را باز کنید یا پروژه GEYE را بارگذاری کنید.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("GOD'S EYE | کارگاه مستقل RELIEF CNC")
+        dialog.resize(620, 420)
+        dialog.setStyleSheet("QDialog{background:#17232e;color:#e7edf3;} QLabel{color:#e7edf3;} QPushButton{background:#24435b;border:1px solid #4d86ad;padding:10px;border-radius:5px;}")
+        layout = QVBoxLayout(dialog)
+        title = QLabel("RELIEF CNC WORKSPACE")
+        title.setStyleSheet("font-size:16pt;font-weight:700;color:#65b9f5;padding:8px;")
+        layout.addWidget(title)
+        description = QLabel(
+            "مسیر اختصاصی نقش‌برجسته سنگی با پشت صاف. ابعاد، ارتفاع برجستگی، ضخامت پشت، "
+            "رزولوشن و ابزارهای ویرایش از تنظیمات اصلی قابل کنترل هستند. "
+            "این نسخه از هندسه ارتفاعی 2.5D استفاده می‌کند و هنوز CAM کامل یا تولید G-code نیست."
+        )
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        layout.addWidget(QLabel(
+            f"ابعاد فعلی: {self.length.value():g} × {self.width.value():g} mm"
+            f"   |   برجستگی: {self.relief.value():g} mm"
+            f"   |   ضخامت پشت: {self.base.value():g} mm"
+        ))
+        self._button(layout, "۱) پیش‌نمایش سه‌بعدی نقش‌برجسته", self.show_3d_preview)
+        self._button(layout, "۲) تحلیل اولیه سطح برای CNC", self.show_cnc_diagnostics)
+        self._button(layout, "۳) اعتبارسنجی هندسه و ذخیره STL", self.export_stl)
+        close = QPushButton("بستن کارگاه")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
 
     def generate_ai_3d_object(self):
         if not self.source_path and self.source_rgb is None:

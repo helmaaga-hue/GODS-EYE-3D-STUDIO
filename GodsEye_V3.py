@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "GOD'S EYE 3D STUDIO"
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 
 class ReliefCanvas(QLabel):
     def __init__(self, parent=None):
@@ -564,7 +564,14 @@ class MainWindow(QMainWindow):
         self.cloud_worker.progress.connect(self._on_cloud_ai_progress)
         self.cloud_worker.succeeded.connect(self._on_cloud_ai_succeeded)
         self.cloud_worker.failed.connect(self._on_cloud_ai_failed)
+        self.cloud_worker.finished.connect(self._on_cloud_worker_finished)
         self.cloud_worker.start()
+
+    def _on_cloud_worker_finished(self):
+        worker = self.cloud_worker
+        self.cloud_worker = None
+        if worker is not None:
+            worker.deleteLater()
 
     def _on_cloud_ai_progress(self, stage, percent):
         if self.cloud_progress is not None:
@@ -575,7 +582,6 @@ class MainWindow(QMainWindow):
         if self.cloud_progress is not None:
             self.cloud_progress.close()
             self.cloud_progress = None
-        self.cloud_worker = None
         self.statusBar().showMessage("ساخت مدل ابری ناموفق شد.")
         QMessageBox.critical(self, "خطای AI ابری", str(message))
 
@@ -583,7 +589,6 @@ class MainWindow(QMainWindow):
         if self.cloud_progress is not None:
             self.cloud_progress.close()
             self.cloud_progress = None
-        self.cloud_worker = None
         self.statusBar().showMessage(
             f"مدل Meshy دریافت شد: {result.vertex_count:,} رأس و {result.face_count:,} وجه"
         )

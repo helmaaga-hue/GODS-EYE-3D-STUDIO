@@ -44,7 +44,7 @@ class TripoSRONNXEngine:
 
     def __init__(self, model_dir: str | Path | None = None, threads: int = 2):
         self.model_dir = Path(model_dir) if model_dir else self.MODEL_DIR
-        self.threads = max(1, min(int(threads), 2))
+        self.threads = max(1, min(int(threads), 4))
         self._sessions = {}
 
     def missing_models(self) -> list[str]:

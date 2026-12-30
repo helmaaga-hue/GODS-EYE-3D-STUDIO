@@ -327,6 +327,7 @@ class MainWindow(QMainWindow):
         wf = QVBoxLayout(workflows)
         self._button(wf, "AI 3D محلی | TripoSR روی کامپیوتر", self.generate_ai_3d_object)
         self._button(wf, "AI 3D ابری | Meshy 7.5 (نیازمند API و اعتبار)", self.generate_cloud_ai_3d_object)
+        self._button(wf, "ورود مدل سه‌بعدی از سایت‌ها | GLB / OBJ / PLY / STL", self.import_external_3d_mesh)
         self._button(wf, "RELIEF CNC | کارگاه نقش‌برجسته سنگی", self.open_relief_cnc)
         left.addWidget(workflows)
 
@@ -520,6 +521,65 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "خطای بازسازی سه‌بعدی", str(exc))
         finally:
             engine.release()
+
+    def import_external_3d_mesh(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "وارد کردن مدل ساخته‌شده در سایت دیگر", "",
+            "3D Mesh (*.glb *.gltf *.obj *.ply *.stl)"
+        )
+        if not path:
+            return
+        try:
+            loaded = trimesh.load(path, force="scene", process=True)
+            if isinstance(loaded, trimesh.Trimesh):
+                mesh = loaded
+            elif isinstance(loaded, trimesh.Scene):
+                parts = []
+                for node in loaded.graph.nodes_geometry:
+                    transform, geometry_name = loaded.graph.get(node)
+                    geometry = loaded.geometry.get(geometry_name)
+                    if isinstance(geometry, trimesh.Trimesh) and len(geometry.faces):
+                        part = geometry.copy()
+                        part.apply_transform(transform)
+                        parts.append(part)
+                if not parts:
+                    raise ValueError("فایل انتخاب‌شده مش سه‌بعدی قابل استفاده ندارد.")
+                mesh = trimesh.util.concatenate(parts)
+            else:
+                raise ValueError("ساختار فایل سه‌بعدی پشتیبانی نمی‌شود.")
+
+            if len(mesh.vertices) < 4 or len(mesh.faces) < 4:
+                raise ValueError("مدل واردشده رأس یا وجه کافی ندارد.")
+            if not np.isfinite(mesh.vertices).all():
+                raise ValueError("مدل واردشده مختصات نامعتبر دارد.")
+            bounds = mesh.bounds
+            extent = bounds[1] - bounds[0]
+            longest = float(np.max(extent))
+            if not np.isfinite(longest) or longest <= 1e-8:
+                raise ValueError("ابعاد مدل واردشده صفر یا نامعتبر است.")
+            mesh.apply_scale(float(self.width.value()) / longest)
+            bounds = mesh.bounds
+            mesh.apply_translation([
+                -float((bounds[0, 0] + bounds[1, 0]) / 2.0),
+                -float((bounds[0, 1] + bounds[1, 1]) / 2.0),
+                -float(bounds[0, 2]),
+            ])
+            self.engine_coordinator.set_ai_mesh(mesh)
+            self.statusBar().showMessage(
+                f"مدل وارد شد: {len(mesh.vertices):,} رأس، {len(mesh.faces):,} وجه"
+            )
+            QMessageBox.information(
+                self, "مدل سه‌بعدی وارد شد",
+                f"فایل: {Path(path).name}\n"
+                f"رأس‌ها: {len(mesh.vertices):,}\n"
+                f"وجه‌ها: {len(mesh.faces):,}\n"
+                f"مش بسته: {'بله' if mesh.is_watertight else 'خیر'}\n\n"
+                "برای انتقال به نقش‌برجسته، پنجره پیش‌نمایش RELIEF را باز کنید. "
+                "مدل غیر بسته برای CNC باید جداگانه تعمیر و بررسی شود."
+            )
+            self.show_3d_preview()
+        except Exception as exc:
+            QMessageBox.critical(self, "ورود مدل ناموفق بود", str(exc))
 
     def generate_cloud_ai_3d_object(self):
         if self.source_rgb is None:

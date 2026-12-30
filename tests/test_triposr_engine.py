@@ -23,6 +23,11 @@ class TripoSRContractTests(unittest.TestCase):
         np.testing.assert_allclose(points.min(), -0.87, rtol=0.0, atol=1e-6)
         self.assertLessEqual(float(points.max()), 0.87 + 1e-6)
 
+    def test_cloud_runner_can_use_four_cpu_threads(self):
+        self.assertEqual(TripoSRONNXEngine("unused", threads=4).threads, 4)
+        self.assertEqual(TripoSRONNXEngine("unused", threads=8).threads, 4)
+        self.assertEqual(TripoSRONNXEngine("unused", threads=2).threads, 2)
+
     def test_resolution_is_guarded(self):
         engine = TripoSRONNXEngine("not-present")
         with self.assertRaises(ValueError):

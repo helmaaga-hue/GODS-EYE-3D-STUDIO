@@ -1,15 +1,14 @@
-"""Project a reconstructed full 3D mesh into a CNC relief height field.
+"""Project TripoSR triangle geometry into a CNC relief height field.
 
-The projection keeps the highest visible surface along +Z, fits the XY
-footprint inside the requested stock while preserving aspect ratio, and
-leaves the area outside the projected convex hull at zero relief.
+Each projected mesh triangle contributes its interpolated top-facing height.
+Overlapping front/back triangles keep the maximum Z value. Pixels outside the
+projected triangle silhouette remain flat, preserving gaps between petals and
+other concave details better than a convex-hull point-cloud interpolation.
 """
 from __future__ import annotations
 
 import numpy as np
 import trimesh
-from scipy.interpolate import griddata
-from scipy.spatial import QhullError
 
 from .geometry_engine import GeometryConfig
 
@@ -19,13 +18,16 @@ def mesh_to_height_field(
     config: GeometryConfig,
     resolution: int | None = None,
 ) -> tuple[np.ndarray, list[str]]:
-    """Convert a validated 3D mesh projection to a normalized 2D relief field."""
+    """Rasterize the actual AI mesh triangles into a normalized single-sided relief."""
     config.validate()
     if not isinstance(mesh, trimesh.Trimesh) or len(mesh.vertices) < 4 or len(mesh.faces) < 4:
         raise ValueError("AI mesh is empty or is not a triangular 3D mesh.")
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
     if vertices.ndim != 2 or vertices.shape[1] != 3 or not np.isfinite(vertices).all():
         raise ValueError("AI mesh contains invalid vertex coordinates.")
+    if faces.ndim != 2 or faces.shape[1] != 3 or faces.min() < 0 or faces.max() >= len(vertices):
+        raise ValueError("AI mesh triangle indices are invalid.")
     bounds = mesh.bounds
     extent = bounds[1] - bounds[0]
     if not np.isfinite(extent).all() or min(float(extent[0]), float(extent[1]), float(extent[2])) <= 1e-8:
@@ -37,45 +39,55 @@ def mesh_to_height_field(
     rows = min(side, max(16, int(round(side * config.width_mm / config.length_mm))))
     cols = min(side, max(16, int(round(side * config.length_mm / config.width_mm))))
 
-    # Preserve the reconstructed object's XY proportions; do not stretch it
-    # independently to the stock dimensions.
+    # Fit the object in XY without independently stretching its proportions.
     fit = min(config.length_mm / float(extent[0]), config.width_mm / float(extent[1]))
     xy = (vertices[:, :2] - (bounds[0, :2] + bounds[1, :2]) / 2.0) * fit
     xy[:, 0] += config.length_mm / 2.0
     xy[:, 1] += config.width_mm / 2.0
+    pixel_xy = np.empty_like(xy)
+    pixel_xy[:, 0] = xy[:, 0] * (cols - 1) / config.length_mm
+    pixel_xy[:, 1] = xy[:, 1] * (rows - 1) / config.width_mm
+
     z = vertices[:, 2]
     z_low, z_high = float(z.min()), float(z.max())
     if z_high - z_low <= 1e-8:
         raise ValueError("AI mesh has no measurable relief height.")
     z_norm = np.clip((z - z_low) / (z_high - z_low), 0.0, 1.0)
 
-    # Multiple front/back vertices can share the same projected XY coordinate.
-    # Keep the highest surface sample for a top-down CNC relief.
-    unique_xy, inverse = np.unique(np.round(xy, decimals=7), axis=0, return_inverse=True)
-    unique_z = np.full(len(unique_xy), -np.inf, dtype=np.float64)
-    np.maximum.at(unique_z, inverse, z_norm)
-    if len(unique_xy) < 3:
-        raise ValueError("AI mesh does not contain enough distinct projected points.")
-
-    gx = np.linspace(0.0, config.length_mm, cols, dtype=np.float64)
-    gy = np.linspace(0.0, config.width_mm, rows, dtype=np.float64)
-    xx, yy = np.meshgrid(gx, gy)
-    query = np.column_stack((xx.ravel(), yy.ravel()))
     try:
-        projected = griddata(unique_xy, unique_z, query, method="linear")
-    except QhullError as exc:
-        raise ValueError("AI mesh projection is degenerate; repair or regenerate the 3D mesh.") from exc
-    projected = np.asarray(projected, dtype=np.float32).reshape(rows, cols)
-    # Points outside the projected mesh hull become the flat stock background.
-    projected[~np.isfinite(projected)] = 0.0
-    projected = np.clip(projected, 0.0, 1.0)
-    if float(projected.max() - projected.min()) < 1e-4:
-        raise ValueError("AI mesh projection produced no usable height variation.")
+        from skimage.draw import polygon
+    except ImportError as exc:
+        raise RuntimeError("Mesh-to-relief rasterization requires scikit-image; install requirements-ai.txt.") from exc
 
+    height = np.zeros((rows, cols), dtype=np.float32)
+    # Rasterize face-by-face. The model's projected concavities and gaps are
+    # retained; intersecting front/back triangles use the highest surface.
+    for face in faces:
+        tri = pixel_xy[face]
+        z_tri = z_norm[face]
+        x1, y1 = tri[0]
+        x2, y2 = tri[1]
+        x3, y3 = tri[2]
+        denominator = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+        if abs(float(denominator)) <= 1e-10:
+            continue
+        rr, cc = polygon(tri[:, 1], tri[:, 0], shape=(rows, cols))
+        if len(rr) == 0:
+            continue
+        px, py = cc.astype(np.float64), rr.astype(np.float64)
+        w1 = ((y2 - y3) * (px - x3) + (x3 - x2) * (py - y3)) / denominator
+        w2 = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / denominator
+        w3 = 1.0 - w1 - w2
+        values = np.clip(w1 * z_tri[0] + w2 * z_tri[1] + w3 * z_tri[2], 0.0, 1.0)
+        height[rr, cc] = np.maximum(height[rr, cc], values.astype(np.float32))
+
+    if float(height.max() - height.min()) < 1e-4:
+        raise ValueError("AI mesh triangle projection produced no usable relief surface.")
     notes = [
-        "RELIEF CNC was generated from the TripoSR mesh, not from image brightness.",
-        "Projection uses the highest surface along +Z; hidden/back geometry is not represented in a single-sided relief.",
-        "XY proportions are preserved and unused stock area remains flat.",
-        "The result still requires cutter-accessibility, minimum-thickness and CAM validation before machining.",
+        "RELIEF CNC was generated from the actual TripoSR mesh triangles, not from image brightness.",
+        "Triangle rasterization preserves projected mesh silhouette and concave gaps; overlapping surfaces keep the highest Z.",
+        "XY proportions are preserved and areas outside the mesh projection remain flat.",
+        "This is a single-sided top projection; hidden/back geometry is not reproduced in the relief.",
+        "Cutter accessibility, minimum thickness, self-intersections and CAM still require separate validation.",
     ]
-    return projected, notes
+    return height, notes

@@ -13,7 +13,7 @@ from engines.geometry import (GeometryConfig, GeometryEngine, enhance_height_fie
 from engine_core.integration import EngineCoordinator
 from engine_core.shared_project import SharedProjectState
 from engines.ai.triposr_engine import TripoSRONNXEngine, TripoSRUnavailable
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import Qt, QPoint, QThread, Signal
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
@@ -22,7 +22,8 @@ from PySide6.QtWidgets import QDialog, QSizePolicy
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
     QVBoxLayout, QHBoxLayout, QFormLayout, QDoubleSpinBox, QSpinBox,
-    QComboBox, QMessageBox, QSlider, QGroupBox, QScrollArea, QProgressDialog
+    QComboBox, QMessageBox, QSlider, QGroupBox, QScrollArea, QProgressDialog,
+    QInputDialog, QLineEdit
 )
 
 APP_NAME = "GOD'S EYE 3D STUDIO"
@@ -182,7 +183,7 @@ class AIObject3DDialog(QDialog):
         self.setStyleSheet("QDialog{background:#151b22;color:#e8edf2;} QLabel{color:#dce5ed;}")
         root = QVBoxLayout(self)
         heading = QLabel(
-            f"TRIPOSR 3D OBJECT  |  {result.vertex_count:,} رأس  |  "
+            f"{getattr(result, 'source_label', 'TRIPOSR 3D OBJECT')}  |  {result.vertex_count:,} رأس  |  "
             f"{result.face_count:,} وجه  |  بسته: {'بله' if result.watertight else 'خیر'}"
         )
         heading.setStyleSheet("font-size:13pt;font-weight:600;padding:8px;color:#f1f5f9;")
@@ -249,13 +250,40 @@ class AIObject3DDialog(QDialog):
         ax.set_ylabel("Y (mm)", color="#dce5ed")
         ax.set_zlabel("Z (mm)", color="#dce5ed")
         ax.tick_params(colors="#b9c5cf", labelsize=8)
-        ax.set_title("مش سه‌بعدی واقعی | TripoSR", color="#f1f5f9", pad=14)
+        ax.set_title(f"مش سه‌بعدی واقعی | {getattr(self.result, 'source_label', 'TripoSR')}", color="#f1f5f9", pad=14)
         for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
             axis.pane.set_facecolor((0.12, 0.16, 0.20, 1.0))
             axis.pane.set_edgecolor("#46525d")
         ax.grid(True, color="#46525d", alpha=0.2)
         self.figure.subplots_adjust(left=0.02, right=0.98, bottom=0.04, top=0.92)
         self.view.draw_idle()
+
+
+class MeshyCloudWorker(QThread):
+    progress = Signal(str, int)
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, image_rgb, api_key, target_size_mm, parent=None):
+        super().__init__(parent)
+        self.image_rgb = np.asarray(image_rgb, dtype=np.uint8).copy()
+        self.api_key = str(api_key)
+        self.target_size_mm = float(target_size_mm)
+
+    def run(self):
+        try:
+            from engines.ai.meshy_cloud_engine import MeshyCloudEngine
+            engine = MeshyCloudEngine(self.api_key)
+            result = engine.reconstruct(
+                self.image_rgb,
+                target_size_mm=self.target_size_mm,
+                progress=lambda stage, fraction: self.progress.emit(
+                    str(stage), max(0, min(100, int(float(fraction) * 100)))
+                ),
+            )
+            self.succeeded.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class MainWindow(QMainWindow):
@@ -273,6 +301,8 @@ class MainWindow(QMainWindow):
         self.preview_rect = None
         self.shared_project = SharedProjectState("untitled", 1800, 200, 20, 8)
         self.engine_coordinator = EngineCoordinator(self.shared_project)
+        self.cloud_worker = None
+        self.cloud_progress = None
         self._build_ui()
 
     def _build_ui(self):
@@ -295,7 +325,8 @@ class MainWindow(QMainWindow):
         self._button(fl, "ذخیره پروژه GEYE", self.save_project)
         workflows = QGroupBox("مسیرهای مستقل ساخت")
         wf = QVBoxLayout(workflows)
-        self._button(wf, "AI 3D | بازسازی حجم کامل از عکس", self.generate_ai_3d_object)
+        self._button(wf, "AI 3D محلی | TripoSR روی کامپیوتر", self.generate_ai_3d_object)
+        self._button(wf, "AI 3D ابری | Meshy 7.5 (نیازمند API و اعتبار)", self.generate_cloud_ai_3d_object)
         self._button(wf, "RELIEF CNC | کارگاه نقش‌برجسته سنگی", self.open_relief_cnc)
         left.addWidget(workflows)
 
@@ -489,6 +520,114 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "خطای بازسازی سه‌بعدی", str(exc))
         finally:
             engine.release()
+
+    def generate_cloud_ai_3d_object(self):
+        if self.source_rgb is None:
+            QMessageBox.warning(self, "تصویر موجود نیست", "ابتدا تصویر را باز کنید.")
+            return
+        if self.cloud_worker is not None and self.cloud_worker.isRunning():
+            QMessageBox.information(self, "در حال اجرا", "یک درخواست AI ابری هنوز در حال انجام است.")
+            return
+
+        api_key = os.environ.get("MESHY_API_KEY", "").strip()
+        if not api_key:
+            api_key, accepted = QInputDialog.getText(
+                self, "کلید Meshy API",
+                "کلید API سرویس Meshy را وارد کنید. کلید فقط تا پایان این اجرا در حافظه می‌ماند:",
+                QLineEdit.Password
+            )
+            if not accepted or not api_key.strip():
+                return
+            api_key = api_key.strip()
+
+        consent = QMessageBox.warning(
+            self, "ارسال تصویر به هوش مصنوعی ابری",
+            "برای ساخت مدل، تصویر فعلی به سرور Meshy ارسال می‌شود.\n"
+            "این مسیر آفلاین نیست و از اعتبار حساب Meshy مصرف می‌کند؛ هزینه دقیق را در حساب/API بررسی کنید.\n"
+            "کلید API در برنامه یا پروژه ذخیره نمی‌شود.\n\n"
+            "آیا ارسال تصویر و شروع ساخت ابری را تأیید می‌کنید؟",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        )
+        if consent != QMessageBox.Yes:
+            return
+
+        self.cloud_progress = QProgressDialog("در حال اتصال به Meshy Cloud...", None, 0, 100, self)
+        self.cloud_progress.setWindowTitle("AI 3D ابری")
+        self.cloud_progress.setWindowModality(Qt.WindowModal)
+        self.cloud_progress.setMinimumDuration(0)
+        self.cloud_progress.setAutoClose(False)
+        self.cloud_progress.setAutoReset(False)
+        self.cloud_progress.show()
+        self.cloud_worker = MeshyCloudWorker(
+            self.source_rgb, api_key, float(self.width.value()), self
+        )
+        self.cloud_worker.progress.connect(self._on_cloud_ai_progress)
+        self.cloud_worker.succeeded.connect(self._on_cloud_ai_succeeded)
+        self.cloud_worker.failed.connect(self._on_cloud_ai_failed)
+        self.cloud_worker.start()
+
+    def _on_cloud_ai_progress(self, stage, percent):
+        if self.cloud_progress is not None:
+            self.cloud_progress.setLabelText(str(stage))
+            self.cloud_progress.setValue(int(percent))
+
+    def _on_cloud_ai_failed(self, message):
+        if self.cloud_progress is not None:
+            self.cloud_progress.close()
+            self.cloud_progress = None
+        self.cloud_worker = None
+        self.statusBar().showMessage("ساخت مدل ابری ناموفق شد.")
+        QMessageBox.critical(self, "خطای AI ابری", str(message))
+
+    def _on_cloud_ai_succeeded(self, result):
+        if self.cloud_progress is not None:
+            self.cloud_progress.close()
+            self.cloud_progress = None
+        self.cloud_worker = None
+        self.statusBar().showMessage(
+            f"مدل Meshy دریافت شد: {result.vertex_count:,} رأس و {result.face_count:,} وجه"
+        )
+        preview = AIObject3DDialog(result, self)
+        if preview.exec() != QDialog.Accepted:
+            return
+        if preview.transfer_requested:
+            try:
+                self.engine_coordinator.set_ai_mesh(result.mesh)
+                self.statusBar().showMessage(
+                    "مدل ابری وارد پروژه شد؛ در حال تبدیل مش به نقش‌برجسته RELIEF CNC..."
+                )
+                QApplication.processEvents()
+                self.show_3d_preview()
+            except Exception as exc:
+                QMessageBox.critical(self, "انتقال به RELIEF ناموفق بود", str(exc))
+                return
+
+        filters = "GLB Mesh (*.glb);;Wavefront OBJ (*.obj);;STL Mesh (*.stl);;PLY Mesh (*.ply)"
+        path, selected = QFileDialog.getSaveFileName(self, "ذخیره مدل AI ابری", "", filters)
+        if not path:
+            return
+        suffix = Path(path).suffix.lower()
+        if not suffix:
+            suffix = ".glb" if "GLB" in selected else ".obj" if "OBJ" in selected else ".stl" if "STL" in selected else ".ply"
+            path += suffix
+        if suffix == ".stl" and not result.mesh.is_watertight:
+            QMessageBox.warning(
+                self, "STL غیرقابل تأیید",
+                "مش ابری بسته نیست؛ خروجی STL برای ماشین‌کاری مسدود شد."
+            )
+            return
+        try:
+            result.mesh.export(path)
+            QMessageBox.information(
+                self, "مدل ابری ذخیره شد",
+                f"مدل ذخیره شد:\n{path}\n\n"
+                f"رأس‌ها: {result.vertex_count:,}\nوجه‌ها: {result.face_count:,}\n"
+                f"بسته: {'بله' if result.watertight else 'خیر'}\n"
+                f"شناسه کار Meshy: {result.task_id}\n\n"
+                "بازسازی تک‌عکس تخمینی است؛ برای CNC اعتبارسنجی مستقل الزامی است."
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "ذخیره مدل ناموفق بود", str(exc))
 
     def estimate_photo_depth(self):
         if self.source_rgb is None:

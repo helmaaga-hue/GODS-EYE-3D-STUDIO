@@ -109,9 +109,18 @@ class EngineCoordinator:
                                          revision, {}))
         return revision
 
+    def set_ai_mesh(self, mesh: Any) -> int:
+        self.project.set_ai_mesh(mesh)
+        self.events.publish(EngineEvent("ai.mesh_ready", self.project.project_id,
+                                         self.project.revision,
+                                         {"vertices": len(mesh.vertices), "faces": len(mesh.faces)}))
+        self.events.publish(EngineEvent("project.changed", self.project.project_id,
+                                         self.project.revision, {"field": "ai_mesh"}))
+        return self.project.revision
+
     def build_geometry(self, *, max_resolution: int = 256, fit_mode: str = "contain") -> Any:
-        if self.project.height_field is None:
-            raise RuntimeError("No height field is available")
+        if self.project.ai_mesh is None and self.project.height_field is None:
+            raise RuntimeError("No AI mesh or height field is available")
         from engines.geometry import GeometryConfig, GeometryEngine
         config = GeometryConfig(
             length_mm=self.project.length_mm,
@@ -121,7 +130,11 @@ class EngineCoordinator:
             max_resolution=max_resolution,
             fit_mode=fit_mode,
         )
-        result = GeometryEngine().build(self.project.height_field, config)
+        geometry_engine = GeometryEngine()
+        if self.project.ai_mesh is not None:
+            result = geometry_engine.build_from_mesh(self.project.ai_mesh, config)
+        else:
+            result = geometry_engine.build(self.project.height_field, config)
         self.project.mark_geometry_built(result.mesh, result.validation)
         self.events.publish(EngineEvent("geometry.built", self.project.project_id,
                                          self.project.revision, {"validation": result.validation}))

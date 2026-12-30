@@ -75,7 +75,8 @@ class Relief3DDialog(QDialog):
         self.exaggeration.addItem("واقعی", 1.0)
         self.exaggeration.addItem("۲ برابر", 2.0)
         self.exaggeration.addItem("۳ برابر", 3.0)
-        self.exaggeration.setCurrentIndex(1)
+        # Start with a clearly visible relief preview; user can switch to true scale.
+        self.exaggeration.setCurrentIndex(2)
         self.exaggeration.currentIndexChanged.connect(self._redraw)
         header.addWidget(self.exaggeration)
         root.addLayout(header)
@@ -355,7 +356,16 @@ class MainWindow(QMainWindow):
             self.mask = np.zeros(arr.shape, dtype=np.float32)
             self.undo_stack.clear(); self.redo_stack.clear()
             self.render_preview()
-            self.statusBar().showMessage(f"تصویر رنگی حفظ شد: {Path(path).name} | عمق فعلی از روشنایی است؛ برای تخمین AI دکمه مربوط را بزنید.")
+            self.statusBar().showMessage(
+                f"تصویر بارگذاری شد: {Path(path).name} | در حال نمایش برجستگی سه‌بعدی اولیه..."
+            )
+            # Open the actual rotatable 3D surface immediately, instead of leaving
+            # the user with only the flat 2D source-image canvas.
+            QApplication.processEvents()
+            self.show_3d_preview()
+            self.statusBar().showMessage(
+                "نمای سه‌بعدی آماده است | برای عمق هوشمندتر، ابتدا «تخمین عمق هوشمند آفلاین» را اجرا کنید."
+            )
         except Exception as e:
             QMessageBox.critical(self, "خطا", str(e))
 

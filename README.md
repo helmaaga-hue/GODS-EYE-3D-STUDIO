@@ -148,6 +148,23 @@ py -3.11 -m unittest tests.test_engine_catalog tests.test_engine_integration -v
 ```
 
 
+## اجرای بازسازی واقعی روی ماشین ابری GitHub Actions
+
+برای ساخت مدل بدون مصرف CPU و RAM کامپیوتر کاربر، workflow زیر از runner استاندارد GitHub استفاده می‌کند:
+
+- مسیر: `.github/workflows/cloud-ai-3d.yml`
+- سیستم اجرا: `ubuntu-latest` با ۴ vCPU و ۱۶ GB RAM در مخزن عمومی.
+- اجرا فقط دستی است: از زبانه **Actions**، workflow با نام **GOD'S EYE - Cloud AI 3D Reconstruction** را انتخاب و **Run workflow** را بزنید.
+- ورودی `image_url` باید لینک مستقیم و موقت HTTPS به یک عکس عمومی باشد. برای عکس محرمانه یا لینک دائمیِ دارای توکن از این مسیر استفاده نکنید؛ ورودی‌های workflow ممکن است برای افراد دارای دسترسی مخزن قابل مشاهده باشند. لینک موقت را پس از اجرا لغو کنید.
+- رزولوشن مدل از 64 تا 128 قابل انتخاب است؛ مقدار پیش‌فرض 96 است. وزن‌های مدل حدود 610 MB هستند و در cache اکشن‌ها نگهداری می‌شوند.
+- خروجی به‌صورت artifact با ماندگاری ۱۴ روز ارائه می‌شود. فایل ورودی عکس در artifact قرار نمی‌گیرد.
+- خروجی‌ها: `object.glb`, `object.ply`، در صورت بسته بودن مش `object.stl`، و در صورت موفقیت اعتبارسنجی هندسه `relief-cnc.stl` و نقشه ارتفاع.
+- مش کامل سه‌بعدی و نقش‌برجسته CNC دو خروجی مستقل هستند. گزارش `run-report.json` نتیجه و محدودیت هر دو را ثبت می‌کند.
+
+GitHub برای مخزن عمومی runner استاندارد Ubuntu با ۴ هسته و ۱۶ GB RAM را رایگان و نامحدود ارائه می‌کند؛ هر job حداکثر ۶ ساعت اجرا می‌شود. GPU runner مجزا با Tesla T4 و ۱۶ GB VRAM در دسته runnerهای بزرگ‌تر قرار دارد و به طرح Team یا Enterprise نیاز دارد. این workflow فعلاً از CPU runner استاندارد استفاده می‌کند و به خرید API از Meshy نیاز ندارد.
+
+مرجع: [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)، [Larger runners](https://docs.github.com/en/actions/reference/runners/larger-runners)، [Actions limits](https://docs.github.com/en/actions/reference/limits).
+
 ## مسیر AI سه‌بعدی ابری — Meshy API v2
 
 برای رایانه‌هایی که توان اجرای مدل‌های مولد حجمی بزرگ را ندارند، مسیر ابری اختیاری اضافه شده است:

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QDialog, QSizePolicy
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
     QVBoxLayout, QHBoxLayout, QFormLayout, QDoubleSpinBox, QSpinBox,
-    QComboBox, QMessageBox, QSlider, QGroupBox, QScrollArea
+    QComboBox, QMessageBox, QSlider, QGroupBox, QScrollArea, QProgressDialog
 )
 
 APP_NAME = "GOD'S EYE 3D STUDIO"

@@ -638,9 +638,12 @@ class MainWindow(QMainWindow):
         if not path: return
         try:
             with zipfile.ZipFile(path,"r") as z:
+                names=set(z.namelist())
                 meta=json.loads(z.read("settings.json"))
                 self.heightmap=np.load(io.BytesIO(z.read("heightmap.npy")))
                 self.mask=np.load(io.BytesIO(z.read("mask.npy")))
+                ai_vertices=np.load(io.BytesIO(z.read("ai_mesh_vertices.npy"))) if "ai_mesh_vertices.npy" in names else None
+                ai_faces=np.load(io.BytesIO(z.read("ai_mesh_faces.npy"))) if "ai_mesh_faces.npy" in names else None
             self.length.setValue(meta.get("length",1800)); self.width.setValue(meta.get("width",200))
             self.relief.setValue(meta.get("relief",20)); self.base.setValue(meta.get("base",8))
             self.resolution.setValue(meta.get("resolution",240))
@@ -648,10 +651,8 @@ class MainWindow(QMainWindow):
             self.engine_coordinator.discard_ai_proposal()
             self.depth_source='project-depth'; self.undo_stack.clear(); self.redo_stack.clear()
             self.render_preview()
-            if "ai_mesh_vertices.npy" in z.namelist() and "ai_mesh_faces.npy" in z.namelist():
-                vertices=np.load(io.BytesIO(z.read("ai_mesh_vertices.npy")))
-                faces=np.load(io.BytesIO(z.read("ai_mesh_faces.npy")))
-                self.engine_coordinator.set_ai_mesh(trimesh.Trimesh(vertices=vertices, faces=faces, process=False))
+            if ai_vertices is not None and ai_faces is not None:
+                self.engine_coordinator.set_ai_mesh(trimesh.Trimesh(vertices=ai_vertices, faces=ai_faces, process=False))
             self.statusBar().showMessage("پروژه باز شد")
         except Exception as e: QMessageBox.critical(self,"خطا",str(e))
 

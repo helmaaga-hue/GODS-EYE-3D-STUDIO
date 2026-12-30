@@ -193,7 +193,7 @@ def main() -> int:
             if validation.passed:
                 geometry.mesh.export(output_dir / "relief-cnc.stl", file_type="stl")
                 np.save(output_dir / "relief-height-field.npy", geometry.height_field)
-                preview = np.uint8(np.clip(geometry.height_field, 0, 1) * 65535).astype(np.uint16)
+                preview = (np.clip(geometry.height_field, 0, 1) * 65535).astype(np.uint16)
                 Image.fromarray(preview, mode="I;16").save(output_dir / "relief-height-preview.png")
                 relief_report["status"] = "success"
                 relief_report["file"] = "relief-cnc.stl"

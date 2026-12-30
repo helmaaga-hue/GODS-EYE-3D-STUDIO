@@ -40,7 +40,7 @@ class EngineIntegrationTests(unittest.TestCase):
         c.update_height_field(np.full((4, 4), .4), origin="sculpt")
         with self.assertRaises(RuntimeError):
             c.apply_ai_proposal()
-        np.testing.assert_array_equal(p.height_field, np.full((4, 4), .4))
+        np.testing.assert_array_equal(p.height_field, np.full((4, 4), .4, dtype=np.float32))
 
     def test_height_change_invalidates_downstream_products(self):
         p, c = self.make_coordinator()

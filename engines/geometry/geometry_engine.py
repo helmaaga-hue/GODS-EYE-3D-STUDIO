@@ -200,6 +200,16 @@ class GeometryEngine:
         mesh = build_relief_mesh(prepared, config)
         return GeometryResult(mesh, prepared, config, validate_mesh(mesh, config), notes)
 
+    def build_from_mesh(self, source_mesh: trimesh.Trimesh, config: GeometryConfig) -> GeometryResult:
+        """Project an AI full-3D mesh into a closed, flat-backed CNC relief."""
+        from .mesh_relief import mesh_to_height_field
+        height_field, projection_notes = mesh_to_height_field(
+            source_mesh, config, resolution=config.max_resolution
+        )
+        result = self.build(height_field, config)
+        result.notes.extend(projection_notes)
+        return result
+
     def export_stl(self, result: GeometryResult, path: str | Path) -> Path:
         if not result.validation.passed:
             raise ValueError("STL export blocked: geometry validation failed.")

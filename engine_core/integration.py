@@ -151,5 +151,10 @@ class EngineCoordinator:
                                          self.project.revision, {"validation": self.project.validation}))
 
     def health_report(self) -> dict[str, str]:
-        return {spec.engine_id: ("wired" if spec.engine_id in self.nodes else "missing")
-                for spec in ENGINE_CATALOG}
+        report = {}
+        for spec in ENGINE_CATALOG:
+            if spec.engine_id not in self.nodes:
+                report[spec.engine_id] = "missing"
+            else:
+                report[spec.engine_id] = f"connected | implementation={spec.status}"
+        return report

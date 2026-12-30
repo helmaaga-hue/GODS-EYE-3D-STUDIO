@@ -1,0 +1,143 @@
+name: GOD'S EYE - Cloud AI 3D Reconstruction
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_url:
+        description: "HTTPS direct image URL (use a temporary/revocable link; do not paste a private or permanent secret URL)"
+        required: true
+        type: string
+      model_resolution:
+        description: "TripoSR volume resolution"
+        required: true
+        type: choice
+        options:
+          - "64"
+          - "80"
+          - "96"
+          - "128"
+        default: "96"
+      object_size_mm:
+        description: "Largest 3D object dimension (mm)"
+        required: true
+        type: number
+        default: 200
+      stock_length_mm:
+        description: "CNC stock length (mm)"
+        required: true
+        type: number
+        default: 1800
+      stock_width_mm:
+        description: "CNC stock width (mm)"
+        required: true
+        type: number
+        default: 200
+      relief_height_mm:
+        description: "CNC relief height (mm)"
+        required: true
+        type: number
+        default: 20
+      base_thickness_mm:
+        description: "CNC back/base thickness (mm)"
+        required: true
+        type: number
+        default: 8
+      relief_resolution:
+        description: "RELIEF raster resolution"
+        required: true
+        type: choice
+        options:
+          - "128"
+          - "192"
+          - "256"
+          - "320"
+          - "384"
+        default: "256"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: godseye-cloud-ai-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  reconstruct:
+    name: Generate 3D model on GitHub cloud CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      IMAGE_URL: ${{ inputs.image_url }}
+      MODEL_RESOLUTION: ${{ inputs.model_resolution }}
+      OBJECT_SIZE_MM: ${{ inputs.object_size_mm }}
+      STOCK_LENGTH_MM: ${{ inputs.stock_length_mm }}
+      STOCK_WIDTH_MM: ${{ inputs.stock_width_mm }}
+      RELIEF_HEIGHT_MM: ${{ inputs.relief_height_mm }}
+      BASE_THICKNESS_MM: ${{ inputs.base_thickness_mm }}
+      RELIEF_RESOLUTION: ${{ inputs.relief_resolution }}
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Restore cached TripoSR model weights
+        id: triposr-cache
+        uses: actions/cache@v4
+        with:
+          path: models/triposr
+          key: godseye-triposr-onnx-e2a71ca284483bcfd16426ae830cfbd1dfeb16c4
+
+      - name: Install cloud inference dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "numpy>=1.26,<2.3" pillow trimesh scipy "scikit-image>=0.22" "onnxruntime>=1.17"
+
+      - name: Download and verify TripoSR model weights
+        run: python scripts/download_triposr_models.py
+
+      - name: Download the authorized input image
+        shell: bash
+        run: |
+          echo "::add-mask::$IMAGE_URL"
+          python scripts/download_cloud_image.py --url "$IMAGE_URL" --output cloud-input/source.png
+
+      - name: Run 3D reconstruction and CNC relief generation
+        shell: bash
+        run: |
+          python scripts/run_cloud_triposr.py \
+            --image-url "$IMAGE_URL" \
+            --input cloud-input/source.png \
+            --output cloud-output \
+            --resolution "$MODEL_RESOLUTION" \
+            --object-size-mm "$OBJECT_SIZE_MM" \
+            --stock-length-mm "$STOCK_LENGTH_MM" \
+            --stock-width-mm "$STOCK_WIDTH_MM" \
+            --relief-height-mm "$RELIEF_HEIGHT_MM" \
+            --base-thickness-mm "$BASE_THICKNESS_MM" \
+            --relief-resolution "$RELIEF_RESOLUTION"
+
+      - name: Add result summary to workflow
+        if: always()
+        shell: bash
+        run: |
+          if [ -f cloud-output/job-summary.md ]; then
+            cat cloud-output/job-summary.md >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f cloud-output/run-report.json ]; then
+            cat cloud-output/run-report.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload generated 3D and CNC files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godseye-3d-output-${{ github.run_number }}
+          path: |
+            cloud-output/
+          if-no-files-found: warn
+          retention-days: 14

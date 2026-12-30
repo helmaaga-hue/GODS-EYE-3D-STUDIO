@@ -386,7 +386,7 @@ class MainWindow(QMainWindow):
         description = QLabel(
             "مسیر اختصاصی نقش‌برجسته سنگی با پشت صاف. ابعاد، ارتفاع برجستگی، ضخامت پشت، "
             "رزولوشن و ابزارهای ویرایش از تنظیمات اصلی قابل کنترل هستند. "
-            "این نسخه از هندسه ارتفاعی 2.5D استفاده می‌کند و هنوز CAM کامل یا تولید G-code نیست."
+            "اگر مش TripoSR وارد شده باشد، هندسه سه‌بعدی به نقش‌برجسته با پشت صاف تبدیل می‌شود؛ در غیر این صورت از نقشه ارتفاعی استفاده می‌شود. این نسخه هنوز CAM کامل یا تولید G-code نیست."
         )
         description.setWordWrap(True)
         layout.addWidget(description)
@@ -434,7 +434,7 @@ class MainWindow(QMainWindow):
                 QApplication.processEvents()
 
             result = engine.reconstruct(
-                source, resolution=64,
+                source, resolution=48,
                 target_size_mm=float(self.width.value()),
                 progress=report
             )
